@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from torch_geometric.nn import GCNConv
 from datasets import get_planetoid_dataset
 from train_eval import run
+from rbm import RBMNet, RBMConvNet
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--dataset', type=str, required=True)
@@ -92,7 +93,7 @@ dataset = get_planetoid_dataset(name=args.dataset, normalize_features=args.norma
 
 kwargs = {
     'dataset': dataset, 
-    'model': Net(dataset), 
+    'model': RBMConvNet(dataset),
     'str_optimizer': args.optimizer, 
     'str_preconditioner': args.preconditioner, 
     'runs': args.runs, 

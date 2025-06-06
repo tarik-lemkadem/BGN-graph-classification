@@ -5,7 +5,7 @@ echo "GCN"
 echo "Cora"
 echo "===="
 
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=GCN-Cora1-Adam
+python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBM-Cora1-Adam --epochs=1
 python gcn.py --dataset=Cora --split=full --optimizer=Adam --logger=GCN-Cora2-Adam
 python gcn.py --dataset=Cora --split=complete --optimizer=Adam --logger=GCN-Cora3-Adam
 
@@ -83,14 +83,13 @@ python gcn.py --dataset=CiteSeer --split=complete --optimizer=SGD --precondition
 echo "PubMed"
 echo "======"
 
-python gcn.py --dataset=PubMed --split=public --optimizer=Adam --logger=GCN-PubMed1-Adam
+python gcn.py --dataset=PubMed --split=public --optimizer=Adam --logger=GCN-PubMed1-Adam --epochs=1
 python gcn.py --dataset=PubMed --split=full --optimizer=Adam --logger=GCN-PubMed2-Adam
 python gcn.py --dataset=PubMed --split=complete --optimizer=Adam --logger=GCN-PubMed3-Adam
 
 python gcn.py --dataset=PubMed --split=public --optimizer=Adam --hyperparam=gamma --logger=GCN-PubMed1-Adam
 python gcn.py --dataset=PubMed --split=full --optimizer=Adam --hyperparam=gamma --logger=GCN-PubMed2-Adam
 python gcn.py --dataset=PubMed --split=complete --optimizer=Adam --hyperparam=gamma --logger=GCN-PubMed3-Adam
-
 python gcn.py --dataset=PubMed --split=public --optimizer=Adam --preconditioner=KFAC --hyperparam=eps --logger=GCN-PubMed1-Adam-KFAC
 python gcn.py --dataset=PubMed --split=full --optimizer=Adam --preconditioner=KFAC --hyperparam=eps --logger=GCN-PubMed2-Adam-KFAC
 python gcn.py --dataset=PubMed --split=complete --optimizer=Adam --preconditioner=KFAC --hyperparam=eps --logger=GCN-PubMed3-Adam-KFAC

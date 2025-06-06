@@ -9,6 +9,7 @@ from torch import tensor
 from torch.utils.tensorboard import SummaryWriter
 import utils as ut
 import psgd
+from tqdm import tqdm
 
 device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 
@@ -84,7 +85,7 @@ def run(
         test_acc = 0
         val_loss_history = []
 
-        for epoch in range(1, epochs + 1):
+        for epoch in tqdm(range(1, epochs + 1)):
             lam = (float(epoch)/float(epochs))**gamma if gamma is not None else 0.
             train(model, optimizer, data, preconditioner, lam)
             eval_info = evaluate(model, data)
