@@ -4,8 +4,9 @@ import torch
 import torch.nn.functional as F
 from torch_geometric.nn import GCNConv
 from datasets import get_planetoid_dataset
+
 from train_eval import run
-from rbm import RBMNet, RBMConvNet
+from rbm import get_model
 
 parser = argparse.ArgumentParser()
 parser.add_argument('--dataset', type=str, required=True)
@@ -27,6 +28,11 @@ parser.add_argument('--update_freq', type=int, default=50)
 parser.add_argument('--gamma', type=float, default=None)
 parser.add_argument('--alpha', type=float, default=None)
 parser.add_argument('--hyperparam', type=str, default=None)
+parser.add_argument('--model', type=str, default='RBMNet', choices=['RBMNet', 'RBMConvNet', 'HybridRBMNet'])
+parser.add_argument('--k', type=int, default=1)
+parser.add_argument('--residual',  type=float, default=None)
+parser.add_argument('--forward_sampling', type=str, default='gumbel_softmax')
+parser.add_argument('--backward_sampling', type=str, default='sigmoid')
 args = parser.parse_args()
 
 class Net_orig(torch.nn.Module):
@@ -89,19 +95,34 @@ class Net(torch.nn.Module):
         x = self.cls(x, edge_index, data.train_mask)
         return x
 
+def generate_logger():
+    return f"{args.logger}_{args.model if args.model is not None else 'default'}_{args.dataset}_split-{args.split}_k-{args.k}_residual-{args.residual}_alpha-{args.alpha}"
+
+
 dataset = get_planetoid_dataset(name=args.dataset, normalize_features=args.normalize_features, split=args.split)
+
+
+
+model = get_model(args.model,
+                  dataset,
+                  k=args.k,
+                  alpha=args.alpha,
+                  residual=args.residual,
+                  forward_sampling=args.forward_sampling,
+                  backward_sampling=args.backward_sampling) if args.model is not None else Net(dataset)
+
 
 kwargs = {
     'dataset': dataset, 
-    'model': RBMConvNet(dataset),
+    'model': model,
     'str_optimizer': args.optimizer, 
     'str_preconditioner': args.preconditioner, 
-    'runs': args.runs, 
+    'runs': args.runs,
     'epochs': args.epochs, 
     'lr': args.lr, 
     'weight_decay': args.weight_decay, 
     'early_stopping': args.early_stopping, 
-    'logger': args.logger, 
+    'logger': generate_logger(),
     'momentum': args.momentum,
     'eps': args.eps,
     'update_freq': args.update_freq,
