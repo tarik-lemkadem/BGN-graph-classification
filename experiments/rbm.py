@@ -6,12 +6,73 @@ from torch_geometric.utils import to_dense_adj
 from tqdm import tqdm
 
 
+from sampling import ConditionalSampler, SamplingMethod
+
+
 import time
 
 d = False
 def debug(msg):
     if d:
         print(msg)
+
+
+def conditional_sampling(input_tensor, condition, temperature=1.0):
+    """
+    Sample from different distributions based on a condition.
+
+    Args:
+        input_tensor (torch.Tensor): Input tensor to transform
+        condition (str): Which distribution to use ('bernoulli', 'normal', 'uniform')
+        temperature (float): Controls randomness (lower = more deterministic)
+
+    Returns:
+        torch.Tensor: Sampled values
+    """
+    # Create base probabilities (can be based on input_tensor)
+    hidden_probs = torch.clamp(input_tensor, min=0.0, max=1.0)
+
+
+    # Use different distributions based on condition
+    if condition == 'bernoulli':
+        # Original bernoulli sampling (0 or 1 values)
+        hidden_states = torch.bernoulli(hidden_probs)
+    elif condition == 'normal':
+        # Sample from normal distribution with mean=hidden_probs and fixed std
+        hidden_states = hidden_probs + torch.randn_like(hidden_probs) * 0.1
+    elif condition == 'uniform':
+        # Sample from uniform distribution and compare with threshold
+        uniform_sample = torch.rand_like(hidden_probs)
+        hidden_states = torch.where(uniform_sample < hidden_probs,
+                                    torch.ones_like(hidden_probs),
+                                    torch.zeros_like(hidden_probs))
+    elif condition == 'gumbel':
+        # Gumbel-softmax trick for discrete sampling with gradient
+        gumbel_noise = -torch.log(-torch.log(torch.rand_like(hidden_probs)))
+        hidden_states = torch.sigmoid((torch.log(hidden_probs + 1e-8) -
+                                       torch.log(1 - hidden_probs + 1e-8) +
+                                       gumbel_noise) / temperature)
+    else:
+        # Default to bernoulli
+        hidden_states = torch.bernoulli(hidden_probs)
+
+    return hidden_states
+
+device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
+
+sampler = ConditionalSampler(device)
+#method = SamplingMethod.GUMBEL_SOFTMAX
+
+methods_to_test = [
+    SamplingMethod.BERNOULLI,
+    SamplingMethod.GUMBEL_SOFTMAX,
+    SamplingMethod.STRAIGHT_THROUGH,
+    SamplingMethod.RELAXED_BERNOULLI,
+    SamplingMethod.CONCRETE
+]
+method = methods_to_test[4]
+
+
 
 class EfficientRBMAttentionLayer(nn.Module):
     """
@@ -75,11 +136,13 @@ class EfficientRBMAttentionLayer(nn.Module):
             for step in range(self.k_steps):
                 h_activation = c.unsqueeze(0) + torch.matmul(v_curr, W)
                 h_prob = torch.sigmoid(h_activation)
-                h_sample = torch.bernoulli(h_prob)
+                h_sample = sampler.sample(h_prob, method=method, temperature=1.0, force_clamp=True)
+                #h_sample = torch.bernoulli(h_prob)
 
                 v_activation = b.unsqueeze(0) + torch.matmul(h_sample, W.t())
                 v_prob = torch.sigmoid(v_activation)
-                v_curr = torch.bernoulli(v_prob)
+                v_curr = sampler.sample(v_prob, method=method, temperature=1.0, force_clamp=True)
+                #v_curr = torch.bernoulli(v_prob)
 
             h_final = torch.sigmoid(c.unsqueeze(0) + torch.matmul(node_pairs, W))
             v_reconstructed = torch.sigmoid(b.unsqueeze(0) + torch.matmul(h_final, W.t()))
@@ -150,13 +213,15 @@ class RBMContrastiveDivergenceLayer(nn.Module):
     RBM layer that replaces GCN convolution with Contrastive Divergence
     """
 
-    def __init__(self, in_features, out_features, k_steps=5, dropout=0.6):
+    def __init__(self, in_features, out_features, k_steps=5, dropout=0.6, alpha=1.0, residual = 0.5):
         super(RBMContrastiveDivergenceLayer, self).__init__()
 
         self.in_features = in_features
         self.out_features = out_features
         self.k_steps = k_steps
         self.dropout = dropout
+        self.alpha = alpha
+        self.residual = residual
 
         # RBM parameters
         self.W = nn.Parameter(torch.randn(in_features, out_features) * 0.01)
@@ -168,6 +233,8 @@ class RBMContrastiveDivergenceLayer(nn.Module):
 
         if dropout > 0.001:
             self.dropout_layer = nn.Dropout(dropout)
+
+        print(f"CD layer with {k_steps} folds using {method} sampling")
 
     def aggregate_neighbors(self, x, edge_index):
         """Aggregate neighbor features using simple mean aggregation"""
@@ -193,7 +260,10 @@ class RBMContrastiveDivergenceLayer(nn.Module):
     def rbm_forward_pass(self, visible):
         """Forward pass through RBM"""
         hidden_activation = self.hidden_bias + torch.matmul(visible, self.W)
-        hidden_prob = torch.sigmoid(hidden_activation)
+
+        hidden_prob = sampler.sample(hidden_activation, method, temperature=1.0, force_clamp=True)
+        #hidden_prob = conditional_sampling(hidden_activation, 'gumbel', temperature=1.0)
+        # hidden_prob = torch.sigmoid(hidden_activation)
         return hidden_prob, hidden_activation
 
     def rbm_backward_pass(self, hidden):
@@ -211,9 +281,11 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         neg_visible = visible.clone()
         for _ in range(self.k_steps):
             neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
-            neg_hidden_sample = torch.bernoulli(neg_hidden_prob)
+            neg_hidden_sample = sampler.sample(neg_hidden_prob, method, temperature=1.0, force_clamp=True, hard=True) * self.alpha
+            #neg_hidden_sample = torch.bernoulli(neg_hidden_prob)
             neg_visible_prob, _ = self.rbm_backward_pass(neg_hidden_sample)
-            neg_visible = torch.bernoulli(neg_visible_prob)
+            neg_visible = sampler.sample(neg_visible_prob, method, temperature=1.0, force_clamp=True, hard=True) * self.alpha
+            #neg_visible = torch.bernoulli(neg_visible_prob)
 
         neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
 
@@ -229,7 +301,8 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         aggregated_x = self.aggregate_neighbors(x, edge_index)
 
         # Combine original and aggregated features
-        combined_input = x + self.neighbor_weight * aggregated_x
+        combined_input = self.residual  * x +  self.neighbor_weight * aggregated_x
+        #combined_input = self.residual * x + (1 - self.residual) * self.neighbor_weight * aggregated_x
 
         # Apply RBM transformation
         if self.training:
@@ -266,6 +339,7 @@ class RBMNet(torch.nn.Module):
             hidden_dim * n_heads, dataset.num_classes, n_hidden_units=1,
             is_concat=False, dropout=dropout
         )
+        print(f"RBM net using attention with {ConditionalSampler.__name__} sampler and method {method.name}")
 
     def reset_parameters(self):
         for layer in [self.rbm_layer1, self.rbm_layer2]:
@@ -308,18 +382,19 @@ class RBMConvNet(torch.nn.Module):
     """
     Network using RBM Contrastive Divergence instead of GCN convolutions
     """
-
-    def __init__(self, dataset, hidden_dim=64, dropout=0.6, k_steps=10):
+    def __init__(self, dataset, hidden_dim=64, dropout=0.6, k_steps=1, alpha=0.5, residual=0.5):
         super(RBMConvNet, self).__init__()
 
         # RBM-based layers replacing GCN convolutions
         self.rbm_conv1 = RBMContrastiveDivergenceLayer(
-            dataset.num_features, hidden_dim, k_steps=k_steps, dropout=dropout
+            dataset.num_features, hidden_dim, k_steps=k_steps, dropout=dropout, alpha=alpha, residual=residual
         )
 
         self.rbm_conv2 = RBMContrastiveDivergenceLayer(
-            hidden_dim, dataset.num_classes, k_steps=k_steps, dropout=0.0
+            hidden_dim, dataset.num_classes, k_steps=k_steps, dropout=0.0, alpha=alpha, residual=residual
         )
+        print(
+            f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
 
     def reset_parameters(self):
         for layer in [self.rbm_conv1, self.rbm_conv2]:
@@ -389,6 +464,23 @@ class HybridRBMNet(torch.nn.Module):
 
         return x
 
+
+
+def get_model(model_name, dataset, k, alpha=0.5, residual=0.5, **kwargs):
+    if alpha is None:
+        print("Using default alpha value of 0.5")
+        alpha = 0.5
+    if residual is None:
+        print("Using default residual value of 0.5")
+        residual = 0.5
+    if model_name == 'RBMNet':
+        return RBMNet(dataset, **kwargs)
+    elif model_name == 'RBMConvNet':
+        return RBMConvNet(dataset, k_steps=k, alpha=alpha,residual=residual, **kwargs)
+    elif model_name == 'HybridRBMNet':
+        return HybridRBMNet(dataset, k_steps=k, **kwargs)
+    else:
+        raise ValueError(f"Unknown model name: {model_name}")
 
 # Example usage:
 """
