@@ -3,7 +3,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch_geometric.nn import GCNConv
-from datasets import get_planetoid_dataset
+from datasets import get_planetoid_dataset, get_dataset
 
 from train_eval import run
 from rbm import get_model
@@ -31,6 +31,7 @@ parser.add_argument('--hyperparam', type=str, default=None)
 parser.add_argument('--model', type=str, default='RBMNet', choices=['RBMNet', 'RBMConvNet', 'HybridRBMNet'])
 parser.add_argument('--k', type=int, default=1)
 parser.add_argument('--residual',  type=float, default=None)
+parser.add_argument('--num_layers',  type=int, default=2)
 parser.add_argument('--forward_sampling', type=str, default='gumbel_softmax')
 parser.add_argument('--backward_sampling', type=str, default='sigmoid')
 args = parser.parse_args()
@@ -99,22 +100,28 @@ def generate_logger():
     return f"{args.logger}_{args.model if args.model is not None else 'default'}_{args.dataset}_split-{args.split}_k-{args.k}_residual-{args.residual}_alpha-{args.alpha}"
 
 
-dataset = get_planetoid_dataset(name=args.dataset, normalize_features=args.normalize_features, split=args.split)
+#dataset = get_planetoid_dataset(name=args.dataset, normalize_features=args.normalize_features, split=args.split)
 
+print(f"Running experiment with dataset: {args.dataset}, model: {args.model}, split: {args.split}")
+dataset = get_dataset(name=args.dataset, normalize_features=args.normalize_features, split=args.split)
 
+#print(f"dataset shape: {dataset[0].x.shape}, labels: {dataset[0].y.shape}, num classes: {dataset.num_classes}, num features: {dataset.num_features}, num edges: {dataset[0].edge_index.shape[1]}")
 
+print(f"Dataset loaded")
 model = get_model(args.model,
                   dataset,
                   k=args.k,
                   alpha=args.alpha,
                   residual=args.residual,
+                  num_layers=args.num_layers,
                   forward_sampling=args.forward_sampling,
                   backward_sampling=args.backward_sampling) if args.model is not None else Net(dataset)
 
-
+print(f"Model loaded")
 kwargs = {
     'dataset': dataset, 
     'model': model,
+    'split': args.split,
     'str_optimizer': args.optimizer, 
     'str_preconditioner': args.preconditioner, 
     'runs': args.runs,

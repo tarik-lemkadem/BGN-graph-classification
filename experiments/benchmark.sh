@@ -24,6 +24,7 @@ residuals=(
   0.1
   0.2
   0.3
+  0.35
   0.4
   0.5
   0.6
@@ -33,6 +34,7 @@ residuals=(
   1.0
 )
 alphas=(
+  0.0
   0.1
   0.2
   0.3
@@ -45,43 +47,71 @@ alphas=(
   1.0
 )
 
-Datasets=(
+datasets=(
+  "Cora"
   "CiteSeer"
   "PubMed"
-  "Cora"
 )
 
-Splits=(
+splits=(
+  "fixed"
   "public"
   "full"
   "complete"
 )
 
 
+steps=(
+  1
+  2
+  3
+  4
+  5
+  7
+  10
+  15
+  20
+  25
+)
+
+num_layers=(
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+)
 
 echo "Cora  benchmark"
 
 
-for sp in "${Splits[@]}"; do
-  for a in "${alphas[@]}"; do
-    echo "Running with split=$sp and alpha=$a"
+for d in "${datasets[@]}"; do
+  for l in "${num_layers[@]}"; do
+    #for r in "${sampling_methods[@]}"; do
+    echo "|====================================================================|"
+    echo "|====         Running with dataset=$d num_layers=$l =====|"
+    echo "|====================================================================|"
     python gcn.py \
-      --dataset=Cora \
-      --split=$sp \
+      --dataset=$d \
+      --split=public \
       --optimizer=Adam \
-      --logger=benchmark_alpha_sp_{$sp}_a{$a} \
+      --logger=record-RBMconvNet-${d}_num_layers_${l} \
       --epochs=1000 \
       --runs=1 \
       --model=RBMConvNet \
       --lr=0.01 \
       --k=5 \
       --residual=0.35 \
-      --alpha=$a \
+      --num_layers=$l \
       --forward_sampling=gumbel_softmax \
       --backward_sampling=sigmoid
-    echo "===================================================================="
+    #done
+    #echo "===================================================================="
   done
   echo "===================================================================="
 done
 
 
+#    python gcn.py --dataset=Cora --split=fixed --optimizer=Adam --logger=learning_curve   --epochs=1000  --runs=1   --model=RBMConvNet   --lr=0.01   --k=5  --residual=0.1   --forward_sampling=gumbel_softmax   --backward_sampling=sigmoid

@@ -43,3 +43,68 @@ def empty_dir(folder):
                     shutil.rmtree(file_path)
             except Exception as e:
                 print('Failed to delete %s. Reason: %s' % (file_path, e))
+
+
+
+def log_run_results_to_file(
+    output_path,
+    dataset_name,
+    split_type,
+    val_losses,
+    accs,
+    durations,
+    str_optimizer,
+    str_preconditioner,
+    lr,
+    weight_decay,
+    epochs,
+    runs,
+    early_stopping,
+    momentum=None,
+    eps=None,
+    update_freq=None,
+    gamma=None,
+    alpha=None,
+    hyperparam=None
+):
+    from statistics import mean, stdev
+
+    def format_value(val):
+        return f"{val:.4f}" if isinstance(val, float) else str(val)
+
+    # Aggregate stats
+    mean_val_loss = mean(val_losses)
+    mean_acc = 100 * mean(accs)
+    std_acc = 100 * stdev(accs) if len(accs) > 1 else 0.0
+    mean_time = mean(durations)
+
+    # New header order (metrics first)
+    headers = [
+        "Test Acc (%)", "± Std", "Val Loss", "Time (s)",
+        "Dataset", "Split", "Runs", "Epochs", "Optimizer", "Preconditioner", "LR", "Weight Decay",
+        "Early Stop", "Momentum", "Eps", "Update Freq", "Gamma", "Alpha", "Hyperparam"
+    ]
+    values = [
+        f"{mean_acc:.2f}", f"{std_acc:.2f}", f"{mean_val_loss:.4f}", f"{mean_time:.3f}",
+        dataset_name, split_type, runs, epochs, str_optimizer, str_preconditioner, format_value(lr), format_value(weight_decay),
+        early_stopping, format_value(momentum), format_value(eps), format_value(update_freq), format_value(gamma),
+        format_value(alpha), str(hyperparam)
+    ]
+
+    # Format markdown table
+
+    if not os.path.exists(os.path.exists(output_path)):
+        table = "| " + " | ".join(headers) + " |\n"
+        table += "| " + " | ".join(["---"] * len(headers)) + " |\n"
+        table += "| " + " | ".join(map(str, values)) + " |\n"
+        mode = "w"
+    else:
+        table = "| " + " | ".join(map(str, values)) + " |\n"
+
+        mode = "a"
+
+    with open(output_path, mode) as f:
+        f.write(table )
+
+    print(f"✅ Results written to: {output_path}")
+
