@@ -54,6 +54,13 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
             dataset[0].val_mask[dataset[0].num_nodes - 1000:dataset[0].num_nodes - 500] = 1
             dataset[0].test_mask.fill_(False)
             dataset[0].test_mask[dataset[0].num_nodes - 500:] = 1
+        elif split == 'public':
+            dataset = get_planetoid_dataset(name, transform=final_transform, split='public')
+        # elif split == 'geom-gcn':
+        #     dataset = get_planetoid_dataset(name, transform=final_transform, split='geom-gcn')
+        #
+        # elif split == 'random':
+        #     dataset = get_planetoid_dataset(name, transform=final_transform, split='random')
         else:
             dataset = Planetoid(full_path, name.capitalize(), transform=final_transform, split=split)
             if split == 'geom-gcn':
@@ -68,7 +75,8 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
                 data = dataset[0]
                 transform = RandomNodeSplit(num_train_per_class=20,  # 20 nodes per class for training
                                             num_val=500,  # 500 nodes for validation
-                                            num_test=1000)  # 1000 nodes for testing
+                                            num_test=1000,
+                                            split='train_rest')  # 1000 nodes for testing
                 data = transform(data)
                 dataset.data = data
                 # transform = RandomNodeSplit(split='train_rest', num_val=0.1, num_test=0.2)
