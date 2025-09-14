@@ -111,37 +111,47 @@ def run(
         val_f1 = 0
         val_loss_history = []
 
+        if split == 'geom-gcn':
+            train_mask, val_mask, test_mask = data.train_mask, data.val_mask, data.test_mask
+        else:
+            train_mask, val_mask, test_mask = data.train_mask.unsqueeze(1) , data.val_mask.unsqueeze(1) , data.test_mask.unsqueeze(1)
+
         for epoch in tqdm(range(1, epochs + 1)):
-            lam = (float(epoch) / float(epochs)) ** gamma if gamma is not None else 0.
-            train(model, optimizer, data, preconditioner, lam)
-            eval_info = evaluate(model, data)
-            eval_info['epoch'] = int(epoch)
-            eval_info['run'] = int(i_run + 1)
-            eval_info['time'] = time.perf_counter() - t_start
-            eval_info['eps'] = eps
-            eval_info['update-freq'] = update_freq
+            for col_idx in range(train_mask.size(1)):   # Train, validation and test masks
+                t_mask = train_mask[:, col_idx].to(torch.bool)
+                v_mask = val_mask[:, col_idx].to(torch.bool)
+                e_mask = test_mask[:, col_idx].to(torch.bool)
+                lam = (float(epoch) / float(epochs)) ** gamma if gamma is not None else 0.
+                mask = {'train_mask': t_mask, 'val_mask': v_mask, 'test_mask': e_mask}
+                train(model, optimizer, data, t_mask, preconditioner, lam)
+                eval_info = evaluate(model, data, mask)
+                eval_info['epoch'] = int(epoch)
+                eval_info['run'] = int(i_run + 1)
+                eval_info['time'] = time.perf_counter() - t_start
+                eval_info['eps'] = eps
+                eval_info['update-freq'] = update_freq
 
-            if gamma is not None:
-                eval_info['gamma'] = gamma
+                if gamma is not None:
+                    eval_info['gamma'] = gamma
 
-            if alpha is not None:
-                eval_info['alpha'] = alpha
+                if alpha is not None:
+                    eval_info['alpha'] = alpha
 
-            if logger is not None:
-                for k, v in eval_info.items():
-                    logger.add_scalar(k, v, global_step=epoch)
+                if logger is not None:
+                    for k, v in eval_info.items():
+                        logger.add_scalar(k, v, global_step=epoch)
 
-            if eval_info['val loss'] < best_val_loss:
-                best_val_loss = eval_info['val loss']
-                test_acc = eval_info['test acc']
-                test_f1 = eval_info['test f1']
-                val_f1 = eval_info['val f1']
+                if eval_info['val loss'] < best_val_loss:
+                    best_val_loss = eval_info['val loss']
+                    test_acc = eval_info['test acc']
+                    test_f1 = eval_info['test f1']
+                    val_f1 = eval_info['val f1']
 
-            val_loss_history.append(eval_info['val loss'])
-            if early_stopping > 0 and epoch > epochs // 2:
-                tmp = tensor(val_loss_history[-(early_stopping + 1):-1])
-                if eval_info['val loss'] > tmp.mean().item():
-                    break
+                val_loss_history.append(eval_info['val loss'])
+                if early_stopping > 0 and epoch > epochs // 2:
+                    tmp = tensor(val_loss_history[-(early_stopping + 1):-1])
+                    if eval_info['val loss'] > tmp.mean().item():
+                        break
 
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -239,7 +249,7 @@ def run(
         model.eval()
 
         # Generate visualizations
-        report = visualize_class_distribution(
+        report = ut.visualize_class_distribution(
             model=model,
             data=data,
             dataset_name=dataset.name if hasattr(dataset, 'name') else 'Unknown',
@@ -253,14 +263,18 @@ def run(
         #     print("Continuing without visualizations...")
 
 
-def visualize_class_distribution(
+def visualize_class_distribution_backup(
         model,
         data,
         dataset_name,
         split_type,
         save_dir='vis',
         class_names=None,
-        show_predictions=True
+        show_predictions=True,
+        use_tsne=True,
+        use_pca=True,
+        perplexity=30,
+        random_state=42
 ):
     """
     Visualize class distribution for the best model including:
@@ -268,6 +282,7 @@ def visualize_class_distribution(
     2. Predicted class distribution
     3. Confusion matrix
     4. Class-wise performance metrics
+    5. Clustering-style scatter plots (t-SNE/PCA) with class coloring
 
     Args:
         model: Trained PyTorch model
@@ -277,7 +292,14 @@ def visualize_class_distribution(
         save_dir: Directory to save visualizations
         class_names: List of class names (optional)
         show_predictions: Whether to show prediction distributions
+        use_tsne: Whether to create t-SNE visualization
+        use_pca: Whether to create PCA visualization
+        perplexity: t-SNE perplexity parameter
+        random_state: Random state for reproducibility
     """
+    from sklearn.manifold import TSNE
+    from sklearn.decomposition import PCA
+    from sklearn.preprocessing import StandardScaler
 
     # Create save directory
     os.makedirs(save_dir, exist_ok=True)
@@ -285,10 +307,23 @@ def visualize_class_distribution(
     # Set model to evaluation mode
     model.eval()
 
-    # Get predictions
+    # Get predictions and feature embeddings
     with torch.no_grad():
         out = model(data)
         pred = out.argmax(dim=-1)
+
+        # Get intermediate features for clustering visualization
+        # Try to get features from the model's last hidden layer
+        if hasattr(model, 'get_embeddings'):
+            features = model.get_embeddings(data).cpu().numpy()
+        elif hasattr(model, 'features'):
+            features = model.features(data).cpu().numpy()
+        else:
+            # Fallback: use the raw features or model output
+            if hasattr(data, 'x') and data.x is not None:
+                features = data.x.cpu().numpy()
+            else:
+                features = out.cpu().numpy()
 
     # Extract labels and predictions based on split
     if hasattr(data, 'train_mask') and hasattr(data, 'val_mask') and hasattr(data, 'test_mask'):
@@ -301,21 +336,25 @@ def visualize_class_distribution(
         val_preds = pred[data.val_mask].cpu().numpy()
         test_preds = pred[data.test_mask].cpu().numpy()
 
+        train_features = features[data.train_mask.cpu().numpy()]
+        val_features = features[data.val_mask.cpu().numpy()]
+        test_features = features[data.test_mask.cpu().numpy()]
+
         splits_data = {
-            'Train': (train_labels, train_preds),
-            'Validation': (val_labels, val_preds),
-            'Test': (test_labels, test_preds)
+            'Train': (train_labels, train_preds, train_features),
+            'Validation': (val_labels, val_preds, val_features),
+            'Test': (test_labels, test_preds, test_features)
         }
     else:
         # Fallback: use all data
         all_labels = data.y.cpu().numpy()
         all_preds = pred.cpu().numpy()
         splits_data = {
-            'All Data': (all_labels, all_preds)
+            'All Data': (all_labels, all_preds, features)
         }
 
     # Determine number of classes
-    all_labels_combined = np.concatenate([labels for labels, _ in splits_data.values()])
+    all_labels_combined = np.concatenate([labels for labels, _, _ in splits_data.values()])
     n_classes = len(np.unique(all_labels_combined))
 
     # Generate class names if not provided
@@ -336,13 +375,14 @@ def visualize_class_distribution(
         'legend.fontsize': 10
     })
 
+    # [Previous code for distribution plots remains the same...]
     # 1. Overall Class Distribution Comparison
     fig, axes = plt.subplots(2, 3, figsize=(15, 12))
     fig.suptitle(f'Class Distribution Analysis - {dataset_name} ({split_type})',
                  fontsize=16, fontweight='bold')
 
     # Plot for each split
-    for idx, (split_name, (labels, preds)) in enumerate(splits_data.items()):
+    for idx, (split_name, (labels, preds, _)) in enumerate(splits_data.items()):
         if idx < 4:  # Maximum 4 subplots
             ax = axes[idx // 3, idx % 3]
 
@@ -399,10 +439,206 @@ def visualize_class_distribution(
         axes[idx // 3, idx % 3].set_visible(False)
 
     plt.tight_layout()
-    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_comparison.png', dpi=300, bbox_inches='tight')
-    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_comparison.pdf', dpi=300, bbox_inches='tight')
+    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_comparison.png', dpi=300,
+                bbox_inches='tight')
+    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_comparison.pdf', dpi=300,
+                bbox_inches='tight')
     plt.close()
 
+    # NEW: Clustering-style visualization with dimensionality reduction
+    def create_clustering_visualization(features, labels, preds, method_name, split_name):
+        """Create clustering-style scatter plots for the given features and labels."""
+
+        # Standardize features
+        scaler = StandardScaler()
+        features_scaled = scaler.fit_transform(features)
+
+        # Apply dimensionality reduction
+        if method_name == 't-SNE':
+            if len(features) > 1000:  # Subsample for large datasets for t-SNE performance
+                indices = np.random.choice(len(features), 1000, replace=False)
+                features_subset = features_scaled[indices]
+                labels_subset = labels[indices]
+                preds_subset = preds[indices]
+            else:
+                features_subset = features_scaled
+                labels_subset = labels
+                preds_subset = preds
+
+            reducer = TSNE(n_components=2, perplexity=min(perplexity, len(features_subset) // 4),
+                           random_state=random_state, n_iter=1000)
+            features_2d = reducer.fit_transform(features_subset)
+        else:  # PCA
+            reducer = PCA(n_components=2, random_state=random_state)
+            features_2d = reducer.fit_transform(features_scaled)
+            features_subset = features_scaled
+            labels_subset = labels
+            preds_subset = preds
+
+        # Create subplots for true vs predicted
+        fig, axes = plt.subplots(1, 2, figsize=(16, 7))
+
+        # True labels plot
+        ax1 = axes[0]
+        scatter = ax1.scatter(features_2d[:, 0], features_2d[:, 1],
+                              c=[colors[label] for label in labels_subset],
+                              alpha=0.7, s=50, edgecolors='black', linewidth=0.5)
+        ax1.set_title(f'True Labels - {method_name} ({split_name})', fontweight='bold')
+        ax1.set_xlabel(f'{method_name} Component 1')
+        ax1.set_ylabel(f'{method_name} Component 2')
+        ax1.grid(True, alpha=0.3)
+
+        # Create legend for true labels
+        legend_elements = [plt.Line2D([0], [0], marker='o', color='w',
+                                      markerfacecolor=colors[i], markersize=10,
+                                      label=class_names[i]) for i in range(n_classes)]
+        ax1.legend(handles=legend_elements, loc='upper right', bbox_to_anchor=(1.05, 1))
+
+        # Predicted labels plot
+        ax2 = axes[1]
+        scatter2 = ax2.scatter(features_2d[:, 0], features_2d[:, 1],
+                               c=[colors[pred] for pred in preds_subset],
+                               alpha=0.7, s=50, edgecolors='black', linewidth=0.5)
+        ax2.set_title(f'Predicted Labels - {method_name} ({split_name})', fontweight='bold')
+        ax2.set_xlabel(f'{method_name} Component 1')
+        ax2.set_ylabel(f'{method_name} Component 2')
+        ax2.grid(True, alpha=0.3)
+
+        # Create legend for predicted labels
+        ax2.legend(handles=legend_elements, loc='upper right', bbox_to_anchor=(1.05, 1))
+
+        # Add accuracy information
+        accuracy = np.mean(labels_subset == preds_subset)
+        fig.suptitle(f'{method_name} Clustering Visualization - {split_name} Set\n'
+                     f'Accuracy: {accuracy:.3f}', fontsize=16, fontweight='bold')
+
+        plt.tight_layout()
+
+        # Save the plot
+        method_str = method_name.lower().replace('-', '')
+        plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-{method_str}_clustering_{split_name.lower()}.png',
+                    dpi=300, bbox_inches='tight')
+        plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-{method_str}_clustering_{split_name.lower()}.pdf',
+                    dpi=300, bbox_inches='tight')
+        plt.close()
+
+        return features_2d, accuracy
+
+    # NEW: Create combined comparison plot (true vs predicted side by side)
+    def create_combined_clustering_plot(features, labels, preds, method_name):
+        """Create a combined plot showing correct and incorrect predictions."""
+
+        # Standardize features
+        scaler = StandardScaler()
+        features_scaled = scaler.fit_transform(features)
+
+        # Apply dimensionality reduction
+        if method_name == 't-SNE':
+            if len(features) > 1000:
+                indices = np.random.choice(len(features), 1000, replace=False)
+                features_subset = features_scaled[indices]
+                labels_subset = labels[indices]
+                preds_subset = preds[indices]
+            else:
+                features_subset = features_scaled
+                labels_subset = labels
+                preds_subset = preds
+
+            reducer = TSNE(n_components=2, perplexity=min(perplexity, len(features_subset) // 4),
+                           random_state=random_state, n_iter=1000)
+            features_2d = reducer.fit_transform(features_subset)
+        else:  # PCA
+            reducer = PCA(n_components=2, random_state=random_state)
+            features_2d = reducer.fit_transform(features_scaled)
+            features_subset = features_scaled
+            labels_subset = labels
+            preds_subset = preds
+
+        # Identify correct and incorrect predictions
+        correct_mask = labels_subset == preds_subset
+        incorrect_mask = ~correct_mask
+
+        fig, ax = plt.subplots(1, 1, figsize=(12, 9))
+
+        # Plot correct predictions
+        if np.sum(correct_mask) > 0:
+            scatter_correct = ax.scatter(features_2d[correct_mask, 0], features_2d[correct_mask, 1],
+                                         c=[colors[label] for label in labels_subset[correct_mask]],
+                                         alpha=0.8, s=60, edgecolors='black', linewidth=0.5,
+                                         marker='o', label='Correct Predictions')
+
+        # Plot incorrect predictions
+        if np.sum(incorrect_mask) > 0:
+            scatter_incorrect = ax.scatter(features_2d[incorrect_mask, 0], features_2d[incorrect_mask, 1],
+                                           c=[colors[label] for label in labels_subset[incorrect_mask]],
+                                           alpha=0.8, s=60, edgecolors='red', linewidth=2,
+                                           marker='X', label='Incorrect Predictions')
+
+        ax.set_title(f'{method_name} Clustering: Prediction Accuracy Visualization', fontweight='bold')
+        ax.set_xlabel(f'{method_name} Component 1')
+        ax.set_ylabel(f'{method_name} Component 2')
+        ax.grid(True, alpha=0.3)
+
+        # Create custom legend combining class colors and prediction accuracy
+        legend_elements = []
+        for i in range(n_classes):
+            legend_elements.append(plt.Line2D([0], [0], marker='o', color='w',
+                                              markerfacecolor=colors[i], markersize=10,
+                                              label=f'{class_names[i]}'))
+
+        legend_elements.append(plt.Line2D([0], [0], marker='o', color='w',
+                                          markerfacecolor='gray', markeredgecolor='black',
+                                          markersize=10, label='Correct'))
+        legend_elements.append(plt.Line2D([0], [0], marker='X', color='w',
+                                          markerfacecolor='gray', markeredgecolor='red',
+                                          markersize=10, label='Incorrect'))
+
+        ax.legend(handles=legend_elements, loc='center left', bbox_to_anchor=(1.05, 0.5))
+
+        accuracy = np.mean(correct_mask)
+        plt.figtext(0.02, 0.02, f'Overall Accuracy: {accuracy:.3f} '
+                                f'({np.sum(correct_mask)}/{len(labels_subset)} correct)',
+                    fontsize=12, fontweight='bold')
+
+        plt.tight_layout()
+
+        method_str = method_name.lower().replace('-', '')
+        plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-{method_str}_prediction_accuracy.png',
+                    dpi=300, bbox_inches='tight')
+        plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-{method_str}_prediction_accuracy.pdf',
+                    dpi=300, bbox_inches='tight')
+        plt.close()
+
+        return features_2d, accuracy
+
+    # Generate clustering visualizations for each split and method
+    clustering_results = {}
+
+    for split_name, (labels, preds, split_features) in splits_data.items():
+        if len(split_features) < 10:  # Skip if too few samples
+            continue
+
+        clustering_results[split_name] = {}
+
+        if use_tsne:
+            print(f"Generating t-SNE visualization for {split_name} set...")
+            features_2d, accuracy = create_clustering_visualization(
+                split_features, labels, preds, 't-SNE', split_name)
+            clustering_results[split_name]['tsne'] = (features_2d, accuracy)
+
+            # Create combined accuracy plot
+            create_combined_clustering_plot(split_features, labels, preds, 't-SNE')
+
+        if use_pca:
+            print(f"Generating PCA visualization for {split_name} set...")
+            features_2d, accuracy = create_clustering_visualization(
+                split_features, labels, preds, 'PCA', split_name)
+            clustering_results[split_name]['pca'] = (features_2d, accuracy)
+
+            # Create combined accuracy plot
+            create_combined_clustering_plot(split_features, labels, preds, 'PCA')
+
+    # [Rest of the original visualization code remains the same...]
     # 2. Pie Charts for Class Distribution
     n_splits = len(splits_data)
     fig, axes = plt.subplots(1, n_splits, figsize=(5 * n_splits, 5))
@@ -412,7 +648,7 @@ def visualize_class_distribution(
     fig.suptitle(f'Class Distribution Pie Charts - {dataset_name} ({split_type})',
                  fontsize=16, fontweight='bold')
 
-    for idx, (split_name, (labels, preds)) in enumerate(splits_data.items()):
+    for idx, (split_name, (labels, preds, _)) in enumerate(splits_data.items()):
         ax = axes[idx]
 
         label_counts = Counter(labels)
@@ -430,20 +666,32 @@ def visualize_class_distribution(
         ax.set_title(f'{split_name} Set', fontweight='bold')
 
     plt.tight_layout()
-    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_pie_charts.png', dpi=300, bbox_inches='tight')
-    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_pie_charts.pdf', dpi=300, bbox_inches='tight')
+    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_pie_charts.png', dpi=300,
+                bbox_inches='tight')
+    plt.savefig(f'{save_dir}/{dataset_name}-{split_type}-class_distribution_pie_charts.pdf', dpi=300,
+                bbox_inches='tight')
     plt.close()
 
     # 3. Confusion Matrix (for test set if available)
+    report_df = None
     if 'Test' in splits_data or len(splits_data) == 1:
         test_data = splits_data.get('Test', list(splits_data.values())[0])
-        test_labels, test_preds = test_data
+        test_labels, test_preds, _ = test_data
 
         cm = confusion_matrix(test_labels, test_preds)
 
         plt.figure(figsize=(10, 8))
-        sns.heatmap(cm, annot=True, fmt='d', cmap='Blues',
-                    xticklabels=class_names, yticklabels=class_names)
+        sns.heatmap(cm,
+                    annot=True,  # show values
+                    fmt='d',  # integer format
+                    cmap='Blues',
+                    xticklabels=class_names,
+                    yticklabels=class_names,
+                    annot_kws={
+                        "size": 12,  # font size
+                        "weight": "bold",  # font weight
+                        "color": "black"  # text color
+                    })
         plt.title(f'Confusion Matrix - {dataset_name} ({split_type})',
                   fontweight='bold', pad=20)
         plt.xlabel('Predicted Class')
@@ -504,7 +752,7 @@ def visualize_class_distribution(
     plt.figure(figsize=(12, 6))
 
     # Calculate class imbalance ratio
-    all_labels = np.concatenate([labels for labels, _ in splits_data.values()])
+    all_labels = np.concatenate([labels for labels, _, _ in splits_data.values()])
     label_counts = Counter(all_labels)
     total_samples = len(all_labels)
 
@@ -545,27 +793,35 @@ def visualize_class_distribution(
     print("  - classification_metrics.png/pdf")
     print("  - class_imbalance_analysis.png/pdf")
     print("  - classification_report.csv")
+    if use_tsne or use_pca:
+        print("\nClustering-style visualizations:")
+        for split_name in clustering_results.keys():
+            if use_tsne:
+                print(f"  - tsne_clustering_{split_name.lower()}.png/pdf")
+                print(f"  - tsne_prediction_accuracy.png/pdf")
+            if use_pca:
+                print(f"  - pca_clustering_{split_name.lower()}.png/pdf")
+                print(f"  - pca_prediction_accuracy.png/pdf")
 
-    return report_df if 'Test' in splits_data or len(splits_data) == 1 else None
+    return report_df, clustering_results
 
-
-def train(model, optimizer, data, preconditioner=None, lam=0.):
+def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.):
     model.train()
     optimizer.zero_grad()
     out = model(data)
     label = out.max(1)[1]
-    label[data.train_mask] = data.y[data.train_mask]
+    label[train_mask] = data.y[train_mask]
     label.requires_grad = False
     
-    loss = F.nll_loss(out[data.train_mask], label[data.train_mask])
-    loss += lam * F.nll_loss(out[~data.train_mask], label[~data.train_mask])
+    loss = F.nll_loss(out[train_mask], label[train_mask])
+    loss += lam * F.nll_loss(out[~train_mask], label[~train_mask])
     
     loss.backward(retain_graph=True)
     if preconditioner:
         preconditioner.step(lam=lam)
     optimizer.step()
 
-def evaluate(model, data):
+def evaluate(model, data, data_mask):
     model.eval()
 
     with torch.no_grad():
@@ -573,7 +829,7 @@ def evaluate(model, data):
 
     outs = {}
     for key in ['train', 'val', 'test']:
-        mask = data['{}_mask'.format(key)]
+        mask = data_mask['{}_mask'.format(key)]
         y_true = data.y[mask].cpu().numpy()
         y_pred = logits[mask].max(1)[1].cpu().numpy()
 

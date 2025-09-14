@@ -61,6 +61,16 @@ splits=(
 )
 
 
+split2=(
+  "fixed"
+  "full"
+  "custom-70-15-15"
+  "custom-60-20-20"
+  "custom-50-25-25"
+  "custom-80-10-10"
+)
+
+
 steps=(
   1
   2
@@ -87,24 +97,24 @@ num_layers=(
 echo "Cora  benchmark"
 
 
-for d in "${datasets[@]}"; do
-  for l in "${num_layers[@]}"; do
+for s in "${split2[@]}"; do
+  #for m in "${sampling_methods[@]}"; do
     #for r in "${sampling_methods[@]}"; do
     echo "|====================================================================|"
-    echo "|====         Running with dataset=$d num_layers=$l =====|"
+    echo "|====         Running with  split=$s sampling_method=$m =====|"
     echo "|====================================================================|"
     python gcn.py \
-      --dataset=$d \
-      --split=public \
+      --dataset=Cora \
+      --split=$s\
       --optimizer=Adam \
-      --logger=record-RBMconvNet-${d}_num_layers_${l} \
-      --epochs=1000 \
+      --logger=splits-Cora-RBMconvNet-${s} \
+      --epochs=200 \
       --runs=1 \
       --model=RBMConvNet \
       --lr=0.01 \
       --k=5 \
       --residual=0.35 \
-      --num_layers=$l \
+      --num_layers=2 \
       --forward_sampling=gumbel_softmax \
       --backward_sampling=sigmoid
     #done

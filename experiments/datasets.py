@@ -46,6 +46,20 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
     if name in ['cora', 'citeseer', 'pubmed']:
         if split == 'fixed':
             dataset =  get_planetoid_custom_split(name, random_seed=42)
+        elif split.startswith('custom'):
+            if split == 'custom-60-20-20':
+                dataset = get_planetoid_dataset_custom(name, split='complete', split_ratios=(0.6, 0.2, 0.2))
+            elif split == 'custom-50-25-25':
+                dataset = get_planetoid_dataset_custom(name, split='complete', split_ratios=(0.5, 0.25, 0.25))
+            elif split == 'custom-70-15-15':
+                dataset = get_planetoid_dataset_custom(name, split='complete', split_ratios=(0.7, 0.15, 0.15))
+            elif split == 'custom-80-10-10':
+                dataset = get_planetoid_dataset_custom(name, split='complete', split_ratios=(0.8, 0.1, 0.1))
+            elif split == 'custom-90-5-5':
+                dataset = get_planetoid_dataset_custom(name, split='complete', split_ratios=(0.9, 0.05, 0.05))
+            else:
+                raise ValueError(f"Unsupported custom split: {split}")
+
         elif split == 'complete':
             dataset = Planetoid(full_path, name)
             dataset[0].train_mask.fill_(False)
@@ -56,11 +70,10 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
             dataset[0].test_mask[dataset[0].num_nodes - 500:] = 1
         elif split == 'public':
             dataset = get_planetoid_dataset(name, transform=final_transform, split='public')
-        # elif split == 'geom-gcn':
-        #     dataset = get_planetoid_dataset(name, transform=final_transform, split='geom-gcn')
-        #
-        # elif split == 'random':
-        #     dataset = get_planetoid_dataset(name, transform=final_transform, split='random')
+        elif split == 'geom-gcn':
+            dataset = get_planetoid_dataset(name, transform=final_transform, split='geom-gcn')
+        elif split == 'random':
+            dataset = get_planetoid_dataset(name, transform=final_transform, split='random')
         else:
             dataset = Planetoid(full_path, name.capitalize(), transform=final_transform, split=split)
             if split == 'geom-gcn':
@@ -155,6 +168,52 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
     # Common return for standard datasets
     print_dataset_split_info(dataset, name)
     return dataset #, dataset[0]
+
+
+def get_planetoid_dataset_custom(name, normalize_features=False, transform=None, split="public", split_ratios=(0.8, 0.1, 0.1)):
+    path = osp.join(osp.dirname(osp.realpath(__file__)), '..', 'data', name)
+    if split == 'complete':
+        dataset = Planetoid(path, name)
+
+        # Validate split ratios
+        train_ratio, val_ratio, test_ratio = split_ratios
+        if not np.isclose(train_ratio + val_ratio + test_ratio, 1.0):
+            raise ValueError(f"Split ratios must sum to 1.0, got {sum(split_ratios)}")
+
+        num_nodes = dataset[0].num_nodes
+
+        # Create random permutation of node indices
+        indices = np.random.permutation(num_nodes)
+
+        # Calculate split sizes
+        train_size = int(train_ratio * num_nodes)
+        val_size = int(val_ratio * num_nodes)
+        # test_size will be the remaining nodes
+
+        # Get indices for each split
+        train_indices = indices[:train_size]
+        val_indices = indices[train_size:train_size + val_size]
+        test_indices = indices[train_size + val_size:]
+
+        # Reset all masks
+        dataset[0].train_mask.fill_(False)
+        dataset[0].val_mask.fill_(False)
+        dataset[0].test_mask.fill_(False)
+
+        # Set masks based on random indices
+        dataset[0].train_mask[train_indices] = True
+        dataset[0].val_mask[val_indices] = True
+        dataset[0].test_mask[test_indices] = True
+
+    else:
+        dataset = Planetoid(path, name, split=split)
+    if transform is not None and normalize_features:
+        dataset.transform = T.Compose([T.NormalizeFeatures(), transform])
+    elif normalize_features:
+        dataset.transform = T.NormalizeFeatures()
+    elif transform is not None:
+        dataset.transform = transform
+    return dataset
 
 
 def get_planetoid_dataset(name, normalize_features=False, transform=None, split="public"):
