@@ -8,6 +8,8 @@ from enum import Enum
 class SamplingMethod(Enum):
     """Enumeration of available sampling methods"""
     BERNOULLI = "bernoulli"
+
+    SIGMOID = "sigmoid"
     GUMBEL_SOFTMAX = "gumbel_softmax"
     CONCRETE = "concrete"  # Alias for Gumbel-Softmax
     STRAIGHT_THROUGH = "straight_through"
@@ -16,6 +18,25 @@ class SamplingMethod(Enum):
     RELAXED_BERNOULLI = "relaxed_bernoulli"
     SPIKE_AND_SLAB = "spike_and_slab"
 
+def select_sampling_method(method: Union[str, SamplingMethod]) -> SamplingMethod:
+    """
+    Convert string method name to SamplingMethod enum.
+
+    Args:
+        method: Method name as string or SamplingMethod enum
+
+    Returns:
+        Corresponding SamplingMethod enum value
+    """
+    if isinstance(method, str):
+        try:
+            return SamplingMethod[method.upper()]
+        except KeyError:
+            raise ValueError(f"Unknown sampling method: {method}")
+    elif isinstance(method, SamplingMethod):
+        return method
+    else:
+        raise TypeError(f"Expected str or SamplingMethod, got {type(method)}")
 
 class ConditionalSampler:
     """
@@ -86,6 +107,7 @@ class ConditionalSampler:
         # Route to appropriate sampling method
         sampling_methods = {
             SamplingMethod.BERNOULLI: self._bernoulli_sampling,
+            SamplingMethod.SIGMOID: self._sigmoid_sampling,
             SamplingMethod.GUMBEL_SOFTMAX: self._gumbel_softmax_sampling,
             SamplingMethod.CONCRETE: self._gumbel_softmax_sampling,  # Alias
             SamplingMethod.STRAIGHT_THROUGH: self._straight_through_sampling,
@@ -116,6 +138,18 @@ class ConditionalSampler:
             'type': 'discrete',
             'differentiable': False,
             'description': 'Classic binary sampling for RBMs'
+        }
+
+        return samples, method_info
+
+    def _sigmoid_sampling(self, probs: torch.Tensor, temperature: float, **kwargs) -> tuple:
+        """Classic sigmoid"""
+        samples = torch.sigmoid(probs)
+
+        method_info = {
+            'type': 'sigmoid',
+            'differentiable': False,
+            'description': 'Classic sigmoid activation sampling for RBMs'
         }
 
         return samples, method_info

@@ -1,3 +1,5 @@
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -6,7 +8,12 @@ from torch_geometric.utils import to_dense_adj
 from tqdm import tqdm
 
 
-from sampling import ConditionalSampler, SamplingMethod
+from torch_scatter import scatter_add, scatter_softmax
+
+
+
+from model_info import  analyze_rbm_model
+from sampling import ConditionalSampler, SamplingMethod, select_sampling_method
 
 
 import time
@@ -80,8 +87,9 @@ class EfficientRBMAttentionLayer(nn.Module):
     with timing for each major operation.
     """
 
-    def __init__(self, in_features, out_features, n_hidden_units=8, is_concat=True,
-                 dropout=0.6, k_steps=1, add_self=True):
+    def __init__(self, in_features, out_features, n_hidden_units=2, is_concat=True,
+                 dropout=0.6, k_steps=1, forward_sampling='gumbel_softmax',backward_sampling='sigmoid',
+                 add_self=True):
         super(EfficientRBMAttentionLayer, self).__init__()
 
         self.in_features = in_features
@@ -90,6 +98,8 @@ class EfficientRBMAttentionLayer(nn.Module):
         self.is_concat = is_concat
         self.dropout = dropout
         self.k_steps = k_steps
+        self.forward_sampling = select_sampling_method(forward_sampling)
+        self.backward_sampling = select_sampling_method(backward_sampling)
         self.add_self = add_self
 
         self.out_dim = out_features * n_hidden_units if is_concat else out_features
@@ -136,12 +146,15 @@ class EfficientRBMAttentionLayer(nn.Module):
             for step in range(self.k_steps):
                 h_activation = c.unsqueeze(0) + torch.matmul(v_curr, W)
                 h_prob = torch.sigmoid(h_activation)
-                h_sample = sampler.sample(h_prob, method=method, temperature=1.0, force_clamp=True)
+                h_sample = sampler.sample(h_prob, method=self.forward_sampling, temperature=1.0, force_clamp=True)
+
                 #h_sample = torch.bernoulli(h_prob)
 
                 v_activation = b.unsqueeze(0) + torch.matmul(h_sample, W.t())
                 v_prob = torch.sigmoid(v_activation)
-                v_curr = sampler.sample(v_prob, method=method, temperature=1.0, force_clamp=True)
+
+                v_curr = sampler.sample(v_prob, method=self.backward_sampling, temperature=1.0, force_clamp=True)
+
                 #v_curr = torch.bernoulli(v_prob)
 
             h_final = torch.sigmoid(c.unsqueeze(0) + torch.matmul(node_pairs, W))
@@ -213,7 +226,9 @@ class RBMContrastiveDivergenceLayer(nn.Module):
     RBM layer that replaces GCN convolution with Contrastive Divergence
     """
 
-    def __init__(self, in_features, out_features, k_steps=5, dropout=0.6, alpha=1.0, residual = 0.5):
+    def __init__(self, in_features, out_features, k_steps=5, dropout=0.6, alpha=0.5, residual = 0.35,
+                 forward_sampling='gumbel_softmax', backward_sampling='sigmoid', method=SamplingMethod.BERNOULLI):
+
         super(RBMContrastiveDivergenceLayer, self).__init__()
 
         self.in_features = in_features
@@ -222,6 +237,10 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         self.dropout = dropout
         self.alpha = alpha
         self.residual = residual
+
+        self.forward_sampling = select_sampling_method(forward_sampling)
+        self.backward_sampling = select_sampling_method(backward_sampling)
+
 
         # RBM parameters
         self.W = nn.Parameter(torch.randn(in_features, out_features) * 0.01)
@@ -232,9 +251,11 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         self.neighbor_weight = nn.Parameter(torch.ones(1))
 
         if dropout > 0.001:
+            print(f"Dropout: {dropout}")
             self.dropout_layer = nn.Dropout(dropout)
 
-        print(f"CD layer with {k_steps} folds using {method} sampling")
+        debug(f"CD layer with {k_steps} folds using {forward_sampling} forward sampling and {backward_sampling} backward sampling")
+
 
     def aggregate_neighbors(self, x, edge_index):
         """Aggregate neighbor features using simple mean aggregation"""
@@ -246,7 +267,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         adj[row, col] = 1.0
 
         # Add self-connections
-        adj += torch.eye(num_nodes, device=x.device)
+        adj += torch.eye(num_nodes, device=x.device) * self.alpha * 2
 
         # Normalize by degree
         degree = adj.sum(dim=1, keepdim=True)
@@ -261,7 +282,8 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         """Forward pass through RBM"""
         hidden_activation = self.hidden_bias + torch.matmul(visible, self.W)
 
-        hidden_prob = sampler.sample(hidden_activation, method, temperature=1.0, force_clamp=True)
+        hidden_prob = sampler.sample(hidden_activation, self.forward_sampling, temperature=1.0, force_clamp=True)
+
         #hidden_prob = conditional_sampling(hidden_activation, 'gumbel', temperature=1.0)
         # hidden_prob = torch.sigmoid(hidden_activation)
         return hidden_prob, hidden_activation
@@ -269,7 +291,8 @@ class RBMContrastiveDivergenceLayer(nn.Module):
     def rbm_backward_pass(self, hidden):
         """Backward pass through RBM"""
         visible_activation = self.visible_bias + torch.matmul(hidden, self.W.t())
-        visible_prob = torch.sigmoid(visible_activation)
+        visible_prob = sampler.sample(visible_activation, self.backward_sampling, temperature=1.0, force_clamp=True)
+        #visible_prob = torch.sigmoid(visible_activation)
         return visible_prob, visible_activation
 
     def contrastive_divergence(self, visible):
@@ -281,10 +304,11 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         neg_visible = visible.clone()
         for _ in range(self.k_steps):
             neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
-            neg_hidden_sample = sampler.sample(neg_hidden_prob, method, temperature=1.0, force_clamp=True, hard=True) * self.alpha
+            neg_hidden_sample = sampler.sample(neg_hidden_prob, self.forward_sampling, temperature=1.0, force_clamp=True, hard=True)
             #neg_hidden_sample = torch.bernoulli(neg_hidden_prob)
             neg_visible_prob, _ = self.rbm_backward_pass(neg_hidden_sample)
-            neg_visible = sampler.sample(neg_visible_prob, method, temperature=1.0, force_clamp=True, hard=True) * self.alpha
+            neg_visible = sampler.sample(neg_visible_prob, method, temperature=1.0, force_clamp=True, hard=True)
+
             #neg_visible = torch.bernoulli(neg_visible_prob)
 
         neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
@@ -314,8 +338,284 @@ class RBMContrastiveDivergenceLayer(nn.Module):
             hidden_prob, _ = self.rbm_forward_pass(combined_input)
             return hidden_prob
 
+    def reset_parameters(self):
 
-# Implementation 1: Replace CRD/CLS with RBM Attention
+        nn.init.xavier_uniform_(self.W, gain=1.414)
+        nn.init.zeros_(self.visible_bias)
+        nn.init.zeros_(self.hidden_bias)
+        nn.init.ones_(self.neighbor_weight)
+
+class OptimizedRBMAttentionLayer(nn.Module):
+    """
+    Optimized RBM-based attention layer with significant performance improvements:
+    1. Sparse attention computation (only on edges)
+    2. Batched RBM operations
+    3. Efficient scatter operations
+    4. Reduced memory footprint
+    5. Parallel head computation
+    """
+
+    def __init__(self, in_features, out_features, n_hidden_units=1, is_concat=True,
+                 dropout=0.6, k_steps=1, forward_sampling='gumbel_softmax',
+                 backward_sampling='sigmoid', add_self=True):
+        super(OptimizedRBMAttentionLayer, self).__init__()
+
+        self.in_features = in_features
+        self.out_features = out_features
+        self.n_hidden_units = n_hidden_units
+        self.is_concat = is_concat
+        self.dropout = dropout
+        self.k_steps = k_steps
+        self.forward_sampling = forward_sampling
+        self.backward_sampling = backward_sampling
+        self.add_self = add_self
+
+        self.out_dim = out_features * n_hidden_units if is_concat else out_features
+
+        # Main transformation
+        self.W = nn.Parameter(torch.zeros(size=(in_features, out_features)))
+        nn.init.xavier_uniform_(self.W.data, gain=1.414)
+
+        # Batched RBM parameters for parallel computation
+        self.rbm_weights = nn.Parameter(torch.zeros(n_hidden_units, out_features * 2, out_features))
+        self.visible_bias = nn.Parameter(torch.zeros(n_hidden_units, out_features * 2))
+        self.hidden_bias = nn.Parameter(torch.zeros(n_hidden_units, out_features))
+
+        nn.init.xavier_uniform_(self.rbm_weights.data, gain=0.1)
+        nn.init.zeros_(self.visible_bias.data)
+        nn.init.zeros_(self.hidden_bias.data)
+
+        if dropout > 0.001:
+            self.dropout_layer = nn.Dropout(dropout)
+
+        self.leakyrelu = nn.LeakyReLU(0.2)
+
+    def efficient_sparse_rbm_attention(self, h_transformed, edge_index):
+        """
+        Optimized sparse RBM attention computation with O(E) complexity instead of O(N²)
+        """
+        start_total = time.time()
+        device = h_transformed.device
+        num_nodes = h_transformed.size(0)
+
+        # Add self-loops if requested
+        if self.add_self:
+            self_loops = torch.arange(num_nodes, device=device)
+            edge_index = torch.cat([edge_index, torch.stack([self_loops, self_loops])], dim=1)
+
+        row, col = edge_index
+        num_edges = edge_index.size(1)
+
+        # Create node pairs for all edges (sparse operation)
+        node_pairs = torch.cat([h_transformed[row], h_transformed[col]], dim=-1)  # [E, 2*d_out]
+
+        # Batched RBM computation for all heads simultaneously
+        start_rbm = time.time()
+
+        # Expand node_pairs for batch processing: [H, E, 2*d_out]
+        node_pairs_expanded = node_pairs.unsqueeze(0).expand(self.n_hidden_units, -1, -1)
+
+        # Initialize current visible state
+        v_curr = node_pairs_expanded.clone()  # [H, E, 2*d_out]
+
+        # Batched k-step Gibbs sampling
+        for step in range(self.k_steps):
+            # Forward pass: [H, E, 2*d_out] @ [H, 2*d_out, d_out] -> [H, E, d_out]
+            h_activation = self.hidden_bias.unsqueeze(1) + torch.bmm(v_curr, self.rbm_weights)
+            h_prob = torch.sigmoid(h_activation)
+
+            h_sample = sampler.sample(h_prob, self.forward_sampling, temperature=1.0, force_clamp=True, hard=True)
+
+            # Sample hidden states
+            # if self.forward_sampling == 'gumbel_softmax':
+            #     h_sample = F.gumbel_softmax(h_prob, hard=True, dim=-1)
+            # else:
+            #     h_sample = torch.sigmoid(h_prob)  # Deterministic for efficiency
+
+            # Backward pass: [H, E, d_out] @ [H, d_out, 2*d_out] -> [H, E, 2*d_out]
+            v_activation = self.visible_bias.unsqueeze(1) + torch.bmm(h_sample,
+                                                                      self.rbm_weights.transpose(-2, -1))
+            v_prob = torch.sigmoid(v_activation)
+
+            # Sample visible states
+            v_curr = sampler.sample(v_prob, self.backward_sampling, temperature=1.0, force_clamp=True, hard=True)
+
+            # if self.backward_sampling == 'gumbel_softmax':
+            #     v_curr = F.gumbel_softmax(v_prob, hard=True, dim=-1)
+            # else:
+            #     v_curr = torch.sigmoid(v_prob)  # Deterministic for efficiency
+
+        # Final reconstruction and attention computation
+        h_final = torch.sigmoid(self.hidden_bias.unsqueeze(1) +
+                                torch.bmm(node_pairs_expanded, self.rbm_weights))
+        v_reconstructed = torch.sigmoid(self.visible_bias.unsqueeze(1) +
+                                        torch.bmm(h_final, self.rbm_weights.transpose(-2, -1)))
+
+        # Compute reconstruction error and attention scores
+        reconstruction_error = torch.norm(node_pairs_expanded - v_reconstructed, p=2, dim=-1)  # [H, E]
+        attention_scores = torch.exp(-reconstruction_error)  # [H, E]
+
+        debug(f"[Optimized RBM] Total attention computation time: {time.time() - start_total:.4f} s")
+        return attention_scores, edge_index
+
+    def forward(self, x, edge_index):
+        t0 = time.time()
+
+        # Apply dropout
+        if hasattr(self, 'dropout_layer') and self.training:
+            t_dropout = time.time()
+            x = self.dropout_layer(x)
+            debug(f"[Dropout] Time: {time.time() - t_dropout:.4f} s")
+
+        # Linear transformation
+        t_linear = time.time()
+        h_transformed = torch.matmul(x, self.W)
+        debug(f"[Linear] Time: {time.time() - t_linear:.4f} s")
+
+        # Compute sparse attention
+        t_attention = time.time()
+        attention_scores, edge_index = self.efficient_sparse_rbm_attention(h_transformed, edge_index)
+        debug(f"[Attention] Total time: {time.time() - t_attention:.4f} s")
+
+        # Efficient sparse aggregation using scatter operations
+        t_agg = time.time()
+        row, col = edge_index
+
+        if self.is_concat:
+            head_outputs = []
+            for head in range(self.n_hidden_units):
+                t_head = time.time()
+
+                # Normalize attention scores per source node using scatter_softmax
+                normalized_attention = scatter_softmax(attention_scores[head], row, dim=0)
+
+                # Weighted aggregation using scatter operations
+                weighted_messages = normalized_attention.unsqueeze(-1) * h_transformed[col]
+                aggregated = scatter_add(weighted_messages, row, dim=0, dim_size=x.size(0))
+
+                head_outputs.append(aggregated)
+                debug(f"  [Head {head}] Efficient aggregation time: {time.time() - t_head:.4f} s")
+
+            output = torch.cat(head_outputs, dim=-1)
+        else:
+            # Average all heads
+            head_outputs = []
+            for head in range(self.n_hidden_units):
+                t_head = time.time()
+
+                normalized_attention = scatter_softmax(attention_scores[head], row, dim=0)
+                weighted_messages = normalized_attention.unsqueeze(-1) * h_transformed[col]
+                aggregated = scatter_add(weighted_messages, row, dim=0, dim_size=x.size(0))
+
+                head_outputs.append(aggregated)
+                debug(f"  [Head {head}] Efficient aggregation time: {time.time() - t_head:.4f} s")
+
+            output = torch.stack(head_outputs).mean(dim=0)
+
+        debug(f"[Aggregation] Total time: {time.time() - t_agg:.4f} s")
+
+        # Apply activation for averaged output
+        if not self.is_concat:
+            t_act = time.time()
+            output = self.leakyrelu(output)
+            debug(f"[Activation] Time: {time.time() - t_act:.4f} s")
+
+        debug(f"[Optimized Forward] Total time: {time.time() - t0:.4f} s")
+        return output
+
+
+class UltraOptimizedRBMAttentionLayer(nn.Module):
+    """
+    Ultra-optimized version with additional performance improvements:
+    1. Single-step RBM (k_steps=1 by default)
+    2. Deterministic sampling for inference
+    3. Fused operations
+    4. Memory-efficient implementation
+    """
+
+    def __init__(self, in_features, out_features, n_hidden_units=2, is_concat=True,
+                 dropout=0.6, k_steps=1, add_self=True):
+        super(UltraOptimizedRBMAttentionLayer, self).__init__()
+
+        self.in_features = in_features
+        self.out_features = out_features
+        self.n_hidden_units = n_hidden_units
+        self.is_concat = is_concat
+        self.dropout = dropout
+        self.k_steps = k_steps
+        self.add_self = add_self
+
+        self.out_dim = out_features * n_hidden_units if is_concat else out_features
+
+        # Main transformation
+        self.W = nn.Parameter(torch.zeros(size=(in_features, out_features)))
+        nn.init.xavier_uniform_(self.W.data, gain=1.414)
+
+        # Simplified RBM parameters - single matrix for efficiency
+        self.rbm_transform = nn.Linear(out_features * 2, n_hidden_units, bias=True)
+
+        if dropout > 0.001:
+            self.dropout_layer = nn.Dropout(dropout)
+
+        self.leakyrelu = nn.LeakyReLU(0.2)
+
+    def forward(self, x, edge_index):
+        t0 = time.time()
+
+        # Apply dropout
+        if hasattr(self, 'dropout_layer') and self.training:
+            x = self.dropout_layer(x)
+
+        # Linear transformation
+        h_transformed = torch.matmul(x, self.W)
+
+        # Add self-loops if requested
+        if self.add_self:
+            num_nodes = x.size(0)
+            device = x.device
+            self_loops = torch.arange(num_nodes, device=device)
+            edge_index = torch.cat([edge_index, torch.stack([self_loops, self_loops])], dim=1)
+
+        row, col = edge_index
+
+        # Create node pairs and compute attention in one go
+        node_pairs = torch.cat([h_transformed[row], h_transformed[col]], dim=-1)
+
+        # Simplified RBM: single forward pass
+        attention_logits = self.rbm_transform(node_pairs)  # [E, H]
+
+        # Transpose for scatter operations: [H, E]
+        attention_logits = attention_logits.t()
+
+        # Efficient aggregation
+        if self.is_concat:
+            head_outputs = []
+            for head in range(self.n_hidden_units):
+                normalized_attention = scatter_softmax(attention_logits[head], row, dim=0)
+                weighted_messages = normalized_attention.unsqueeze(-1) * h_transformed[col]
+                aggregated = scatter_add(weighted_messages, row, dim=0, dim_size=x.size(0))
+                head_outputs.append(aggregated)
+            output = torch.cat(head_outputs, dim=-1)
+        else:
+            # More efficient averaging - fix tensor reshape issue
+            all_attention = scatter_softmax(attention_logits.reshape(-1),
+                                            row.repeat(self.n_hidden_units), dim=0)
+            all_attention = all_attention.reshape(self.n_hidden_units, -1)
+
+            weighted_sum = torch.zeros(x.size(0), self.out_features, device=x.device)
+            for head in range(self.n_hidden_units):
+                weighted_messages = all_attention[head].unsqueeze(-1) * h_transformed[col]
+                weighted_sum += scatter_add(weighted_messages, row, dim=0, dim_size=x.size(0))
+
+            output = weighted_sum / self.n_hidden_units
+            output = self.leakyrelu(output)
+
+        debug(f"[Ultra-Optimized Forward] Total time: {time.time() - t0:.4f} s")
+        return output
+
+
+
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -327,19 +627,20 @@ class RBMNet(torch.nn.Module):
     (with operation timing instrumentation)
     """
 
-    def __init__(self, dataset, hidden_dim=64, n_heads=2, dropout=0.6):
+    def __init__(self, dataset, hidden_dim=64, n_heads=4, dropout=0.6):
         super(RBMNet, self).__init__()
 
-        self.rbm_layer1 = EfficientRBMAttentionLayer(
+        self.rbm_layer1 = OptimizedRBMAttentionLayer(
             dataset.num_features, hidden_dim, n_hidden_units=n_heads,
             is_concat=True, dropout=dropout
         )
 
-        self.rbm_layer2 = EfficientRBMAttentionLayer(
+        self.rbm_layer2 = OptimizedRBMAttentionLayer(
             hidden_dim * n_heads, dataset.num_classes, n_hidden_units=1,
             is_concat=False, dropout=dropout
         )
-        print(f"RBM net using attention with {ConditionalSampler.__name__} sampler and method {method.name}")
+
+        debug(f"RBM net using attention with {ConditionalSampler.__name__} sampler and method {method.name}")
 
     def reset_parameters(self):
         for layer in [self.rbm_layer1, self.rbm_layer2]:
@@ -382,36 +683,78 @@ class RBMConvNet(torch.nn.Module):
     """
     Network using RBM Contrastive Divergence instead of GCN convolutions
     """
-    def __init__(self, dataset, hidden_dim=64, dropout=0.6, k_steps=1, alpha=0.5, residual=0.5):
+
+    def __init__(self, dataset, hidden_dim=64, dropout=0.6, k_steps=1, alpha=0.5, residual=0.35,
+                 forward_sampling='gumbel_softmax', backward_sampling='sigmoid', num_layers=2):
         super(RBMConvNet, self).__init__()
 
-        # RBM-based layers replacing GCN convolutions
-        self.rbm_conv1 = RBMContrastiveDivergenceLayer(
-            dataset.num_features, hidden_dim, k_steps=k_steps, dropout=dropout, alpha=alpha, residual=residual
-        )
+        self.num_layers = num_layers
+        self.layers = nn.ModuleList()
 
-        self.rbm_conv2 = RBMContrastiveDivergenceLayer(
-            hidden_dim, dataset.num_classes, k_steps=k_steps, dropout=0.0, alpha=alpha, residual=residual
-        )
-        print(
-            f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
+        # First layer
+        self.layers.append(RBMContrastiveDivergenceLayer(
+            dataset.num_features, hidden_dim, k_steps=k_steps, dropout=dropout,
+            alpha=alpha, residual=residual, forward_sampling=forward_sampling,
+            backward_sampling=backward_sampling, method=method
+        ))
+
+        # Additional hidden layers if specified
+        for _ in range(num_layers - 2):
+            self.layers.append(RBMContrastiveDivergenceLayer(
+                hidden_dim, hidden_dim, k_steps=k_steps, dropout=dropout / 2,
+                alpha=alpha, residual=residual, forward_sampling=forward_sampling,
+                backward_sampling=backward_sampling, method=method
+            ))
+
+        # Output layer
+        self.layers.append(RBMContrastiveDivergenceLayer(
+            hidden_dim, dataset.num_classes, k_steps=k_steps, dropout=0.0,
+            alpha=alpha, residual=residual, forward_sampling=forward_sampling,
+            backward_sampling=backward_sampling, method=method
+        ))
+
+        # Batch normalization layers
+        self.batch_norms = nn.ModuleList([
+            nn.BatchNorm1d(hidden_dim) for _ in range(num_layers - 1)
+        ])
+        try:
+            debug(f"model statistics:")
+            input_shape = (1, dataset[0].num_nodes, dataset.num_features)
+            analyze_rbm_model(
+                self,
+                num_nodes=dataset[0].size(0),  # Number of nodes in your graph
+                in_features=dataset.num_features  # Input feature dimension
+            )
+            #print_model_statistics(self, input_shape)
+        except Exception as e:
+            debug(f"Error printing model statistics: {e}")
+            #debug(f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
+        debug(f"\n")
+            #f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
+
 
     def reset_parameters(self):
-        for layer in [self.rbm_conv1, self.rbm_conv2]:
-            nn.init.xavier_uniform_(layer.W.data, gain=1.414)
-            nn.init.zeros_(layer.visible_bias.data)
-            nn.init.zeros_(layer.hidden_bias.data)
-            nn.init.ones_(layer.neighbor_weight.data)
+        for layer in self.layers:
+            layer.reset_parameters()
 
     def forward(self, data):
         x, edge_index = data.x, data.edge_index
 
-        # First RBM layer (equivalent to CRD)
-        x = self.rbm_conv1(x, edge_index)
-        x = F.relu(x)
+        # Forward through layers
+        for i, layer in enumerate(self.layers[:-1]):
+            x = layer(x, edge_index)
 
-        # Second RBM layer (equivalent to CLS)
-        x = self.rbm_conv2(x, edge_index)
+            # Apply batch normalization if not in training mode or skip connections
+            if hasattr(self, 'batch_norms') and i < len(self.batch_norms):
+                if not self.training or x.size(0) > 1:  # Skip batch norm for single samples
+                    pass
+                    # x = self.batch_norms[i](x)
+
+            # Enhanced activation with residual-like connections
+            x = F.relu(x)  # + 0.1 * x  # ELU with small residual
+
+        # Output layer
+        x = self.layers[-1](x, edge_index)
         x = F.log_softmax(x, dim=1)
 
         return x
@@ -423,7 +766,7 @@ class HybridRBMNet(torch.nn.Module):
     Network combining RBM attention and RBM convolution
     """
 
-    def __init__(self, dataset, hidden_dim=64, n_heads=4, dropout=0.6, k_steps=1):
+    def __init__(self, dataset, hidden_dim=64, n_heads=2, dropout=0.6, k_steps=1):
         super(HybridRBMNet, self).__init__()
 
         # RBM convolution for feature transformation
@@ -432,7 +775,7 @@ class HybridRBMNet(torch.nn.Module):
         )
 
         # RBM attention for final classification
-        self.rbm_attention = EfficientRBMAttentionLayer(
+        self.rbm_attention = OptimizedRBMAttentionLayer(
             hidden_dim, dataset.num_classes, n_hidden_units=n_heads,
             is_concat=False, dropout=0.0
         )
@@ -466,30 +809,27 @@ class HybridRBMNet(torch.nn.Module):
 
 
 
-def get_model(model_name, dataset, k, alpha=0.5, residual=0.5, **kwargs):
+
+def get_model(model_name, dataset, k, alpha=0.5, residual=0.5,
+              num_layers=2,
+              forward_sampling='gumbel_softmax',
+              backward_sampling='sigmoid',
+              **kwargs):
     if alpha is None:
-        print("Using default alpha value of 0.5")
+        debug("Using default alpha value of 0.5")
         alpha = 0.5
     if residual is None:
-        print("Using default residual value of 0.5")
+        debug("Using default residual value of 0.5")
         residual = 0.5
     if model_name == 'RBMNet':
         return RBMNet(dataset, **kwargs)
     elif model_name == 'RBMConvNet':
-        return RBMConvNet(dataset, k_steps=k, alpha=alpha,residual=residual, **kwargs)
+        return RBMConvNet(dataset, k_steps=k, alpha=alpha,residual=residual,
+                          num_layers=num_layers,
+                          forward_sampling=forward_sampling,
+                          backward_sampling=backward_sampling,
+                          **kwargs)
     elif model_name == 'HybridRBMNet':
         return HybridRBMNet(dataset, k_steps=k, **kwargs)
     else:
         raise ValueError(f"Unknown model name: {model_name}")
-
-# Example usage:
-"""
-# For RBM attention-based network
-model1 = RBMNet(dataset, hidden_dim=64, n_heads=8, dropout=0.6)
-
-# For RBM convolution-based network  
-model2 = RBMConvNet(dataset, hidden_dim=64, dropout=0.6, k_steps=1)
-
-# For hybrid approach
-model3 = HybridRBMNet(dataset, hidden_dim=64, n_heads=4, dropout=0.6, k_steps=1)
-"""

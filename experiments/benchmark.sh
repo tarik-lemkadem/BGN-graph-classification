@@ -1,40 +1,126 @@
 #!/bin/sh
 
-echo "Cora residual benchmark"
+sampling_methods=(
+  "bernoulli"
+  "sigmoid"
+  "gumbel_softmax"
+  "concrete"
+  "straight_through"
+  "gaussian"
+  "uniform_threshold"
+  "relaxed_bernoulli"
+  "spike_and_slab"
+)
 
-echo "====== 0.0 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.0
+learning_rates=(
+  0.01
+  0.005
+  0.001
+  0.0005
+  0.0001
+  )
+
+residuals=(
+  0.1
+  0.2
+  0.3
+  0.35
+  0.4
+  0.5
+  0.6
+  0.7
+  0.8
+  0.9
+  1.0
+)
+alphas=(
+  0.0
+  0.1
+  0.2
+  0.3
+  0.4
+  0.5
+  0.6
+  0.7
+  0.8
+  0.9
+  1.0
+)
+
+datasets=(
+  "Cora"
+  "CiteSeer"
+  "PubMed"
+)
+
+splits=(
+  "fixed"
+  "public"
+  "full"
+  "complete"
+)
 
 
-echo "====== 0.1 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.1
-
-echo "====== 0.15 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.15
-
-echo "====== 0.2 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.2
-
-echo "====== 0.25 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.25
-
-echo "====== 0.3 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.3
-
-echo "====== 0.35 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.35
-
-echo "====== 0.4 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.4
+split2=(
+  "fixed"
+  "full"
+  "custom-70-15-15"
+  "custom-60-20-20"
+  "custom-50-25-25"
+  "custom-80-10-10"
+)
 
 
-echo "====== 0.6 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.6
+steps=(
+  1
+  2
+  3
+  4
+  5
+  7
+  10
+  15
+  20
+  25
+)
+
+num_layers=(
+  1
+  2
+  3
+  4
+  5
+  6
+  7
+)
+
+echo "Cora  benchmark"
 
 
-echo "====== 0.8 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=0.8
+for s in "${split2[@]}"; do
+  #for m in "${sampling_methods[@]}"; do
+    #for r in "${sampling_methods[@]}"; do
+    echo "|====================================================================|"
+    echo "|====         Running with  split=$s sampling_method=$m =====|"
+    echo "|====================================================================|"
+    python gcn.py \
+      --dataset=Cora \
+      --split=$s\
+      --optimizer=Adam \
+      --logger=splits-Cora-RBMconvNet-${s} \
+      --epochs=200 \
+      --runs=1 \
+      --model=RBMConvNet \
+      --lr=0.01 \
+      --k=5 \
+      --residual=0.35 \
+      --num_layers=2 \
+      --forward_sampling=gumbel_softmax \
+      --backward_sampling=sigmoid
+    #done
+    #echo "===================================================================="
+  done
+  echo "===================================================================="
+done
 
 
-echo "====== 1.0 ================================================================================================"
-python gcn.py --dataset=Cora --split=public --optimizer=Adam --logger=RBMsampler-concrete --epochs=1000  --runs=1 --model=RBMConvNet --k=5 --residual=1.0
