@@ -124,4 +124,3 @@ for s in "${split2[@]}"; do
 done
 
 
-#    python gcn.py --dataset=Cora --split=fixed --optimizer=Adam --logger=learning_curve   --epochs=1000  --runs=1   --model=RBMConvNet   --lr=0.01   --k=5  --residual=0.1   --forward_sampling=gumbel_softmax   --backward_sampling=sigmoid

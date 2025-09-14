@@ -8,6 +8,7 @@ from enum import Enum
 class SamplingMethod(Enum):
     """Enumeration of available sampling methods"""
     BERNOULLI = "bernoulli"
+
     SIGMOID = "sigmoid"
     GUMBEL_SOFTMAX = "gumbel_softmax"
     CONCRETE = "concrete"  # Alias for Gumbel-Softmax
@@ -36,7 +37,6 @@ def select_sampling_method(method: Union[str, SamplingMethod]) -> SamplingMethod
         return method
     else:
         raise TypeError(f"Expected str or SamplingMethod, got {type(method)}")
-
 
 class ConditionalSampler:
     """

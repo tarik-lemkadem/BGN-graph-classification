@@ -147,11 +147,14 @@ class EfficientRBMAttentionLayer(nn.Module):
                 h_activation = c.unsqueeze(0) + torch.matmul(v_curr, W)
                 h_prob = torch.sigmoid(h_activation)
                 h_sample = sampler.sample(h_prob, method=self.forward_sampling, temperature=1.0, force_clamp=True)
+
                 #h_sample = torch.bernoulli(h_prob)
 
                 v_activation = b.unsqueeze(0) + torch.matmul(h_sample, W.t())
                 v_prob = torch.sigmoid(v_activation)
+
                 v_curr = sampler.sample(v_prob, method=self.backward_sampling, temperature=1.0, force_clamp=True)
+
                 #v_curr = torch.bernoulli(v_prob)
 
             h_final = torch.sigmoid(c.unsqueeze(0) + torch.matmul(node_pairs, W))
@@ -225,6 +228,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
 
     def __init__(self, in_features, out_features, k_steps=5, dropout=0.6, alpha=0.5, residual = 0.35,
                  forward_sampling='gumbel_softmax', backward_sampling='sigmoid', method=SamplingMethod.BERNOULLI):
+
         super(RBMContrastiveDivergenceLayer, self).__init__()
 
         self.in_features = in_features
@@ -233,8 +237,10 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         self.dropout = dropout
         self.alpha = alpha
         self.residual = residual
+
         self.forward_sampling = select_sampling_method(forward_sampling)
         self.backward_sampling = select_sampling_method(backward_sampling)
+
 
         # RBM parameters
         self.W = nn.Parameter(torch.randn(in_features, out_features) * 0.01)
@@ -249,6 +255,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
             self.dropout_layer = nn.Dropout(dropout)
 
         debug(f"CD layer with {k_steps} folds using {forward_sampling} forward sampling and {backward_sampling} backward sampling")
+
 
     def aggregate_neighbors(self, x, edge_index):
         """Aggregate neighbor features using simple mean aggregation"""
@@ -276,6 +283,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         hidden_activation = self.hidden_bias + torch.matmul(visible, self.W)
 
         hidden_prob = sampler.sample(hidden_activation, self.forward_sampling, temperature=1.0, force_clamp=True)
+
         #hidden_prob = conditional_sampling(hidden_activation, 'gumbel', temperature=1.0)
         # hidden_prob = torch.sigmoid(hidden_activation)
         return hidden_prob, hidden_activation
@@ -300,6 +308,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
             #neg_hidden_sample = torch.bernoulli(neg_hidden_prob)
             neg_visible_prob, _ = self.rbm_backward_pass(neg_hidden_sample)
             neg_visible = sampler.sample(neg_visible_prob, method, temperature=1.0, force_clamp=True, hard=True)
+
             #neg_visible = torch.bernoulli(neg_visible_prob)
 
         neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
@@ -630,6 +639,7 @@ class RBMNet(torch.nn.Module):
             hidden_dim * n_heads, dataset.num_classes, n_hidden_units=1,
             is_concat=False, dropout=dropout
         )
+
         debug(f"RBM net using attention with {ConditionalSampler.__name__} sampler and method {method.name}")
 
     def reset_parameters(self):
@@ -673,6 +683,7 @@ class RBMConvNet(torch.nn.Module):
     """
     Network using RBM Contrastive Divergence instead of GCN convolutions
     """
+
     def __init__(self, dataset, hidden_dim=64, dropout=0.6, k_steps=1, alpha=0.5, residual=0.35,
                  forward_sampling='gumbel_softmax', backward_sampling='sigmoid', num_layers=2):
         super(RBMConvNet, self).__init__()
@@ -720,6 +731,7 @@ class RBMConvNet(torch.nn.Module):
             #debug(f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
         debug(f"\n")
             #f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
+
 
     def reset_parameters(self):
         for layer in self.layers:
@@ -794,6 +806,7 @@ class HybridRBMNet(torch.nn.Module):
         x = F.log_softmax(x, dim=1)
 
         return x
+
 
 
 
