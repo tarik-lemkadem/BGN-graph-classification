@@ -3,7 +3,8 @@ from __future__ import division
 import time
 import os
 import shutil
-
+import os
+import pandas as pd
 import numpy as np
 import torch
 import torch.nn.functional as F
@@ -41,7 +42,8 @@ def run(
     str_preconditioner, 
     runs, 
     epochs, 
-    lr, 
+    lr,
+    loss_type,
     weight_decay, 
     early_stopping,  
     logger, 
@@ -117,41 +119,49 @@ def run(
             train_mask, val_mask, test_mask = data.train_mask.unsqueeze(1) , data.val_mask.unsqueeze(1) , data.test_mask.unsqueeze(1)
 
         for epoch in tqdm(range(1, epochs + 1)):
-            for col_idx in range(train_mask.size(1)):   # Train, validation and test masks
+            for col_idx in range(train_mask.size(1)):
                 t_mask = train_mask[:, col_idx].to(torch.bool)
                 v_mask = val_mask[:, col_idx].to(torch.bool)
                 e_mask = test_mask[:, col_idx].to(torch.bool)
-                lam = (float(epoch) / float(epochs)) ** gamma if gamma is not None else 0.
+
                 mask = {'train_mask': t_mask, 'val_mask': v_mask, 'test_mask': e_mask}
-                train(model, optimizer, data, t_mask, preconditioner, lam)
+
+                # Fixed training call with proper RBM loss handling
+                train_info = train(model, optimizer, data, t_mask, preconditioner, lam=0.5, lambda_rbm=0.5,
+                                   rbm_loss_type=loss_type)
+                # free_energy - kl_divergence - cd - , reconstruction
+
+                # Evaluation (unchanged)
                 eval_info = evaluate(model, data, mask)
-                eval_info['epoch'] = int(epoch)
-                eval_info['run'] = int(i_run + 1)
-                eval_info['time'] = time.perf_counter() - t_start
-                eval_info['eps'] = eps
-                eval_info['update-freq'] = update_freq
 
-                if gamma is not None:
-                    eval_info['gamma'] = gamma
+                # Update best metrics based on validation performance
+                current_val_acc = eval_info.get('val_acc', 0)
+                current_val_f1 = eval_info.get('val_f1', 0)
 
-                if alpha is not None:
-                    eval_info['alpha'] = alpha
+                # Use validation F1 or accuracy to determine best model
+                if current_val_f1 > val_f1:  # or use current_val_acc > test_acc
+                    best_val_loss = train_info["total_loss"]
+                    test_acc = eval_info.get('test_acc', 0)
+                    test_f1 = eval_info.get('test_f1', 0)
+                    val_f1 = current_val_f1
 
-                if logger is not None:
-                    for k, v in eval_info.items():
-                        logger.add_scalar(k, v, global_step=epoch)
+                # Add logging with RBM loss
+                eval_info.update({
+                    'epoch': int(epoch),
+                    'run': int(i_run + 1),
+                    'time': time.perf_counter() - t_start,
+                    'eps': eps,
+                    'update-freq': update_freq,
+                    'train_loss': train_info["total_loss"],
+                    'classification_loss': train_info["classification_loss"],
+                    'rbm_loss': train_info["rbm_loss"],
+                })
 
-                if eval_info['val loss'] < best_val_loss:
-                    best_val_loss = eval_info['val loss']
-                    test_acc = eval_info['test acc']
-                    test_f1 = eval_info['test f1']
-                    val_f1 = eval_info['val f1']
-
-                val_loss_history.append(eval_info['val loss'])
-                if early_stopping > 0 and epoch > epochs // 2:
-                    tmp = tensor(val_loss_history[-(early_stopping + 1):-1])
-                    if eval_info['val loss'] > tmp.mean().item():
-                        break
+                # Optional: print progress every few epochs
+                if epoch % 10 == 0:
+                    print(f"Epoch {epoch}: Total Loss: {train_info['total_loss']:.4f}, "
+                          f"Class Loss: {train_info['classification_loss']:.4f}, "
+                          f"RBM Loss: {train_info['rbm_loss']:.4f}")
 
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -466,7 +476,7 @@ def visualize_class_distribution_backup(
                 preds_subset = preds
 
             reducer = TSNE(n_components=2, perplexity=min(perplexity, len(features_subset) // 4),
-                           random_state=random_state, n_iter=1000)
+                           random_state=random_state, max_iter=1000)
             features_2d = reducer.fit_transform(features_subset)
         else:  # PCA
             reducer = PCA(n_components=2, random_state=random_state)
@@ -545,7 +555,7 @@ def visualize_class_distribution_backup(
                 preds_subset = preds
 
             reducer = TSNE(n_components=2, perplexity=min(perplexity, len(features_subset) // 4),
-                           random_state=random_state, n_iter=1000)
+                           random_state=random_state, max_iter=1000)
             features_2d = reducer.fit_transform(features_subset)
         else:  # PCA
             reducer = PCA(n_components=2, random_state=random_state)
@@ -805,53 +815,67 @@ def visualize_class_distribution_backup(
 
     return report_df, clustering_results
 
-def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.):
+
+# Fix 1: Update the train function to properly use RBM loss
+def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lambda_rbm=0.5,
+          rbm_loss_type="cd"):
     model.train()
     optimizer.zero_grad()
-    out = model(data)
-    label = out.max(1)[1]
-    label[train_mask] = data.y[train_mask]
-    label.requires_grad = False
-    
-    loss = F.nll_loss(out[train_mask], label[train_mask])
-    loss += lam * F.nll_loss(out[~train_mask], label[~train_mask])
-    
-    loss.backward(retain_graph=True)
-    if preconditioner:
-        preconditioner.step(lam=lam)
+
+    # Get both logits and RBM loss from model
+    out, rbm_loss = model(data, return_loss=True, loss_type=rbm_loss_type)
+
+    # Classification loss
+    classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
+
+    # Combined loss: classification + weighted RBM reconstruction loss
+    total_loss = (1 - lam) * classification_loss + lambda_rbm * rbm_loss
+
+    #total_loss = rbm_loss
+
+    total_loss.backward()
+
+    if preconditioner is not None:
+        preconditioner.step()
+
     optimizer.step()
 
-def evaluate(model, data, data_mask):
+    return {
+        'total_loss': total_loss.item(),
+        'classification_loss': classification_loss.item(),
+        'rbm_loss': rbm_loss.item()
+    }
+
+
+
+
+
+# Fix 3: Update evaluate function to not use RBM loss during evaluation
+def evaluate(model, data, mask):
     model.eval()
-
     with torch.no_grad():
-        logits = model(data)
+        # Don't compute RBM loss during evaluation for efficiency
+        logits = model(data, return_loss=False)
 
-    outs = {}
-    for key in ['train', 'val', 'test']:
-        mask = data_mask['{}_mask'.format(key)]
-        y_true = data.y[mask].cpu().numpy()
-        y_pred = logits[mask].max(1)[1].cpu().numpy()
+        results = {}
+        for key, node_mask in mask.items():
+            pred = logits[node_mask].max(1)[1]
+            acc = pred.eq(data.y[node_mask]).float().mean().item()
 
-        loss = F.nll_loss(logits[mask], data.y[mask]).item()
-        acc = (y_pred == y_true).sum() / len(y_true)
+            # Calculate F1 score
+            y_true = data.y[node_mask].cpu().numpy()
+            y_pred = pred.cpu().numpy()
 
-        # Compute metrics (use `average='macro'` for multi-class classification)
-        f1 = f1_score(y_true, y_pred, average='macro', zero_division=0)
-        precision = precision_score(y_true, y_pred, average='macro', zero_division=0)
-        recall = recall_score(y_true, y_pred, average='macro', zero_division=0)
+            if len(np.unique(y_true)) == 2:
+                f1 = f1_score(y_true, y_pred, average='binary')
+            else:
+                f1 = f1_score(y_true, y_pred, average='macro')
 
-        outs[f'{key} loss'] = loss
-        outs[f'{key} acc'] = acc
-        outs[f'{key} f1'] = f1
-        outs[f'{key} precision'] = precision
-        outs[f'{key} recall'] = recall
+            results[f'{key.replace("_mask", "")}_acc'] = acc
+            results[f'{key.replace("_mask", "")}_f1'] = f1
 
-    return outs
+    return results
 
-
-import os
-import pandas as pd
 
 
 def save_results(method, dataset, split, val_loss, val_f1, val_f1_std, test_accuracy, test_accuracy_std, test_f1, test_f1_std,

@@ -716,7 +716,7 @@ def visualize_class_distribution(
                 preds_subset = preds
 
             reducer = TSNE(n_components=2, perplexity=min(perplexity, len(features_subset) // 4),
-                           random_state=random_state, n_iter=TSNE_ITERATIONS)
+                           random_state=random_state, max_iter=TSNE_ITERATIONS)
             features_2d = reducer.fit_transform(features_subset)
         else:  # PCA
             reducer = PCA(n_components=2, random_state=random_state)
@@ -797,7 +797,7 @@ def visualize_class_distribution(
                 preds_subset = preds
 
             reducer = TSNE(n_components=2, perplexity=min(perplexity, len(features_subset) // 4),
-                           random_state=random_state, n_iter=TSNE_ITERATIONS)
+                           random_state=random_state, max_iter=TSNE_ITERATIONS)
             features_2d = reducer.fit_transform(features_subset)
         else:  # PCA
             reducer = PCA(n_components=2, random_state=random_state)

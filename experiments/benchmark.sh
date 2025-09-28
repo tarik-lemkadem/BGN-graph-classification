@@ -94,24 +94,43 @@ num_layers=(
   7
 )
 
+
+losses=(
+  "supervised_contrastive"
+  "focal_classification"
+  "graph_smoothing"
+  "cd"
+  "reconstruction"
+  "normalized_reconstruction"
+  "contrastive_divergence"
+  "free_energy"
+  "kl_divergence"
+  "cross_entropy"
+  "huber"
+)
+
 echo "Cora  benchmark"
 
 
-for s in "${split2[@]}"; do
-  #for m in "${sampling_methods[@]}"; do
+
+
+
+for s in "${splits[@]}"; do
+  for l in "${losses[@]}"; do
     #for r in "${sampling_methods[@]}"; do
     echo "|====================================================================|"
-    echo "|====         Running with  split=$s sampling_method=$m =====|"
+    echo "|====         Running with  loss=$l     split=$s       == =====|"
     echo "|====================================================================|"
     python gcn.py \
       --dataset=Cora \
-      --split=$s\
+      --split=${s}\
       --optimizer=Adam \
-      --logger=splits-Cora-RBMconvNet-${s} \
+      --logger=splits-Cora-RBMconvNet-${l} \
       --epochs=200 \
       --runs=1 \
-      --model=RBMConvNet \
+      --model=RBMNet \
       --lr=0.01 \
+      --loss=${l} \
       --k=5 \
       --residual=0.35 \
       --num_layers=2 \

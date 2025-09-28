@@ -7,11 +7,11 @@ from torch_geometric.nn import GCNConv
 from torch_geometric.utils import to_dense_adj
 from tqdm import tqdm
 
+import time
 
 from torch_scatter import scatter_add, scatter_softmax
 
-
-
+from rbm_loss import loss_manager
 from model_info import  analyze_rbm_model
 from sampling import ConditionalSampler, SamplingMethod, select_sampling_method
 
@@ -78,8 +78,6 @@ methods_to_test = [
     SamplingMethod.CONCRETE
 ]
 method = methods_to_test[4]
-
-
 
 class EfficientRBMAttentionLayer(nn.Module):
     """
@@ -456,73 +454,62 @@ class OptimizedRBMAttentionLayer(nn.Module):
         attention_scores = torch.exp(-reconstruction_error)  # [H, E]
 
         debug(f"[Optimized RBM] Total attention computation time: {time.time() - start_total:.4f} s")
-        return attention_scores, edge_index
+        return attention_scores, edge_index, node_pairs_expanded, v_curr
 
-    def forward(self, x, edge_index):
-        t0 = time.time()
-
+    def forward(self, x, edge_index, labels=None, return_loss=False, loss_type="cd"):
         # Apply dropout
         if hasattr(self, 'dropout_layer') and self.training:
-            t_dropout = time.time()
             x = self.dropout_layer(x)
-            debug(f"[Dropout] Time: {time.time() - t_dropout:.4f} s")
 
         # Linear transformation
-        t_linear = time.time()
         h_transformed = torch.matmul(x, self.W)
-        debug(f"[Linear] Time: {time.time() - t_linear:.4f} s")
 
-        # Compute sparse attention
-        t_attention = time.time()
-        attention_scores, edge_index = self.efficient_sparse_rbm_attention(h_transformed, edge_index)
-        debug(f"[Attention] Total time: {time.time() - t_attention:.4f} s")
+        # Attention + RBM reconstruction
+        attention_scores, edge_index, node_pairs, v_reconstructed = \
+            self.efficient_sparse_rbm_attention(h_transformed, edge_index)
 
-        # Efficient sparse aggregation using scatter operations
-        t_agg = time.time()
+        # Aggregate messages
         row, col = edge_index
-
         if self.is_concat:
             head_outputs = []
             for head in range(self.n_hidden_units):
-                t_head = time.time()
-
-                # Normalize attention scores per source node using scatter_softmax
                 normalized_attention = scatter_softmax(attention_scores[head], row, dim=0)
-
-                # Weighted aggregation using scatter operations
                 weighted_messages = normalized_attention.unsqueeze(-1) * h_transformed[col]
                 aggregated = scatter_add(weighted_messages, row, dim=0, dim_size=x.size(0))
-
                 head_outputs.append(aggregated)
-                debug(f"  [Head {head}] Efficient aggregation time: {time.time() - t_head:.4f} s")
-
             output = torch.cat(head_outputs, dim=-1)
         else:
-            # Average all heads
             head_outputs = []
             for head in range(self.n_hidden_units):
-                t_head = time.time()
-
                 normalized_attention = scatter_softmax(attention_scores[head], row, dim=0)
                 weighted_messages = normalized_attention.unsqueeze(-1) * h_transformed[col]
                 aggregated = scatter_add(weighted_messages, row, dim=0, dim_size=x.size(0))
-
                 head_outputs.append(aggregated)
-                debug(f"  [Head {head}] Efficient aggregation time: {time.time() - t_head:.4f} s")
-
             output = torch.stack(head_outputs).mean(dim=0)
-
-        debug(f"[Aggregation] Total time: {time.time() - t_agg:.4f} s")
-
-        # Apply activation for averaged output
-        if not self.is_concat:
-            t_act = time.time()
             output = self.leakyrelu(output)
-            debug(f"[Activation] Time: {time.time() - t_act:.4f} s")
 
-        debug(f"[Optimized Forward] Total time: {time.time() - t0:.4f} s")
-        return output
+        # Compute RBM auxiliary loss if requested
+        rbm_loss = None
+        if return_loss:
+            rbm_loss = loss_manager.get_loss(
+                loss_type=loss_type,
+                v_reconstructed=v_reconstructed,
+                node_pairs=node_pairs,
+                rbm_weights=self.rbm_weights,
+                visible_bias=self.visible_bias,
+                hidden_bias=self.hidden_bias,
+                apply_scaling=True,
+                labels=labels,  # Pass labels for supervised_contrastive
+                edge_index=edge_index,  # Pass edge_index for supervised_contrastive and graph_smoothing
+                out=output  # Pass output for graph_smoothing
+            )
 
+
+        # Always return a 2-tuple if return_loss=True
+        if return_loss:
+            return output, rbm_loss
+        else:
+            return output
 
 class UltraOptimizedRBMAttentionLayer(nn.Module):
     """
@@ -616,10 +603,6 @@ class UltraOptimizedRBMAttentionLayer(nn.Module):
 
 
 
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
-import time
 
 class RBMNet(torch.nn.Module):
     """
@@ -650,32 +633,31 @@ class RBMNet(torch.nn.Module):
                 else:
                     nn.init.zeros_(param)
 
-    def forward(self, data):
-        t_total = time.time()
+    def forward(self, data, return_loss=False, loss_type="reconstruction"):
         x, edge_index = data.x, data.edge_index
+        labels = data.y
 
-        # First RBM attention layer
-        t1 = time.time()
-        x = self.rbm_layer1(x, edge_index)
-        debug(f"[Layer1 RBM] Time: {time.time() - t1:.4f} s")
+        # First RBM layer
+        if return_loss:
+            x, rbm_loss1 = self.rbm_layer1(x, edge_index, labels=labels, return_loss=True, loss_type=loss_type)
+        else:
+            x = self.rbm_layer1(x, edge_index)
 
-        # ReLU activation
-        t_relu = time.time()
         x = F.relu(x)
-        debug(f"[ReLU] Time: {time.time() - t_relu:.4f} s")
 
-        # Second RBM attention layer
-        t2 = time.time()
-        x = self.rbm_layer2(x, edge_index)
-        debug(f"[Layer2 RBM] Time: {time.time() - t2:.4f} s")
+        # Second RBM layer
+        if return_loss:
+            x, rbm_loss2 = self.rbm_layer2(x, edge_index, labels=labels, return_loss=True, loss_type=loss_type)
+        else:
+            x = self.rbm_layer2(x, edge_index)
 
-        # Log-softmax output
-        t_softmax = time.time()
         x = F.log_softmax(x, dim=1)
-        debug(f"[LogSoftmax] Time: {time.time() - t_softmax:.4f} s")
 
-        debug(f"[RBMNet] Total forward time: {time.time() - t_total:.4f} s")
-        return x
+        if return_loss:
+            total_rbm_loss = rbm_loss1 + rbm_loss2
+            return x, total_rbm_loss  # training gets both
+        else:
+            return x  # evaluation gets only logits
 
 
 # Implementation 2: Replace GCN convolution with RBM Contrastive Divergence

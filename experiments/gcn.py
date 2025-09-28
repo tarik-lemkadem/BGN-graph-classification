@@ -33,7 +33,7 @@ parser.add_argument('--hyperparam', type=str, default=None)
 parser.add_argument('--model', type=str, default='RBMNet', choices=['RBMNet', 'RBMConvNet', 'HybridRBMNet'])
 parser.add_argument('--k', type=int, default=1)
 parser.add_argument('--residual',  type=float, default=None)
-
+parser.add_argument('--loss', type=str, default='cross_entropy')
 parser.add_argument('--num_layers',  type=int, default=2)
 parser.add_argument('--forward_sampling', type=str, default='gumbel_softmax')
 parser.add_argument('--backward_sampling', type=str, default='sigmoid')
@@ -131,7 +131,8 @@ kwargs = {
     'str_preconditioner': args.preconditioner, 
     'runs': args.runs,
     'epochs': args.epochs, 
-    'lr': args.lr, 
+    'lr': args.lr,
+    'loss_type': args.loss,
     'weight_decay': args.weight_decay, 
     'early_stopping': args.early_stopping, 
     'logger': generate_logger(),
