@@ -486,7 +486,7 @@ def integrate_with_training_loop():
 
 
 # Run integration example
-integrate_with_training_loop()
+#integrate_with_training_loop()
 
 
 def visualize_class_distribution(

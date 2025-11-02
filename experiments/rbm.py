@@ -343,6 +343,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         nn.init.zeros_(self.hidden_bias)
         nn.init.ones_(self.neighbor_weight)
 
+
 class OptimizedRBMAttentionLayer(nn.Module):
     """
     Optimized RBM-based attention layer with significant performance improvements:
@@ -351,19 +352,22 @@ class OptimizedRBMAttentionLayer(nn.Module):
     3. Efficient scatter operations
     4. Reduced memory footprint
     5. Parallel head computation
+    6. Residual connections with automatic projection
     """
 
     def __init__(self, in_features, out_features, n_hidden_units=1, is_concat=True,
-                 dropout=0.6, k_steps=1, forward_sampling='gumbel_softmax',
+                 dropout=0.6, k_steps=1, residual=0.5, forward_sampling='gumbel_softmax',
                  backward_sampling='sigmoid', add_self=True):
         super(OptimizedRBMAttentionLayer, self).__init__()
 
+        print(f"residual weight: {residual}")
         self.in_features = in_features
         self.out_features = out_features
         self.n_hidden_units = n_hidden_units
         self.is_concat = is_concat
         self.dropout = dropout
         self.k_steps = k_steps
+        self.residual = residual
         self.forward_sampling = forward_sampling
         self.backward_sampling = backward_sampling
         self.add_self = add_self
@@ -373,6 +377,15 @@ class OptimizedRBMAttentionLayer(nn.Module):
         # Main transformation
         self.W = nn.Parameter(torch.zeros(size=(in_features, out_features)))
         nn.init.xavier_uniform_(self.W.data, gain=1.414)
+
+        # Residual projection - always create if dimensions don't match
+        if in_features != self.out_dim:
+            self.residual_projection = nn.Linear(in_features, self.out_dim, bias=False)
+            nn.init.xavier_uniform_(self.residual_projection.weight.data)
+            print(f"Created residual projection: {in_features} -> {self.out_dim}")
+        else:
+            self.residual_projection = None
+            print(f"No residual projection needed: {in_features} == {self.out_dim}")
 
         # Batched RBM parameters for parallel computation
         self.rbm_weights = nn.Parameter(torch.zeros(n_hidden_units, out_features * 2, out_features))
@@ -424,12 +437,6 @@ class OptimizedRBMAttentionLayer(nn.Module):
 
             h_sample = sampler.sample(h_prob, self.forward_sampling, temperature=1.0, force_clamp=True, hard=True)
 
-            # Sample hidden states
-            # if self.forward_sampling == 'gumbel_softmax':
-            #     h_sample = F.gumbel_softmax(h_prob, hard=True, dim=-1)
-            # else:
-            #     h_sample = torch.sigmoid(h_prob)  # Deterministic for efficiency
-
             # Backward pass: [H, E, d_out] @ [H, d_out, 2*d_out] -> [H, E, 2*d_out]
             v_activation = self.visible_bias.unsqueeze(1) + torch.bmm(h_sample,
                                                                       self.rbm_weights.transpose(-2, -1))
@@ -437,11 +444,6 @@ class OptimizedRBMAttentionLayer(nn.Module):
 
             # Sample visible states
             v_curr = sampler.sample(v_prob, self.backward_sampling, temperature=1.0, force_clamp=True, hard=True)
-
-            # if self.backward_sampling == 'gumbel_softmax':
-            #     v_curr = F.gumbel_softmax(v_prob, hard=True, dim=-1)
-            # else:
-            #     v_curr = torch.sigmoid(v_prob)  # Deterministic for efficiency
 
         # Final reconstruction and attention computation
         h_final = torch.sigmoid(self.hidden_bias.unsqueeze(1) +
@@ -457,6 +459,11 @@ class OptimizedRBMAttentionLayer(nn.Module):
         return attention_scores, edge_index, node_pairs_expanded, v_curr
 
     def forward(self, x, edge_index, labels=None, return_loss=False, loss_type="cd"):
+        t0 = time.time()
+
+        # Store input for residual connection (before dropout)
+        x_residual = x
+
         # Apply dropout
         if hasattr(self, 'dropout_layer') and self.training:
             x = self.dropout_layer(x)
@@ -504,6 +511,29 @@ class OptimizedRBMAttentionLayer(nn.Module):
                 out=output  # Pass output for graph_smoothing
             )
 
+        # Apply residual connection - always apply when residual > 0
+        if self.residual > 0:
+            t_res = time.time()
+
+            if x_residual.size(-1) == output.size(-1):
+                # Direct residual connection
+                output = (1 - self.residual) * output + self.residual * x_residual
+                debug(f"[Residual] Direct connection, Time: {time.time() - t_res:.4f} s, weight: {self.residual}")
+                debug(f"[Residual] Applied direct connection with weight: {self.residual}")
+            else:
+                # Project residual to match output dimensions
+                if self.residual_projection is None:
+                    raise RuntimeError(
+                        f"Residual projection not created but needed! "
+                        f"Input: {x_residual.size(-1)}, Output: {output.size(-1)}"
+                    )
+                x_residual_projected = self.residual_projection(x_residual)
+                output = (1 - self.residual) * output + self.residual * x_residual_projected
+                debug(f"[Residual] Projected connection, Time: {time.time() - t_res:.4f} s, weight: {self.residual}")
+                debug(
+                    f"[Residual] Applied projected connection ({x_residual.size(-1)}->{output.size(-1)}) with weight: {self.residual}")
+
+        debug(f"[Optimized Forward] Total time: {time.time() - t0:.4f} s")
 
         # Always return a 2-tuple if return_loss=True
         if return_loss:
@@ -601,32 +631,63 @@ class UltraOptimizedRBMAttentionLayer(nn.Module):
         return output
 
 
-
-
-
 class RBMNet(torch.nn.Module):
     """
     Network using RBM attention instead of CRD/CLS
     (with operation timing instrumentation)
     """
 
-    def __init__(self, dataset, hidden_dim=64, n_heads=4, dropout=0.6):
+    def __init__(self, dataset, hidden_dim=64, n_heads=4, dropout=0.6,
+                 k_steps=1, alpha=0.5, residual=0.35,
+                 forward_sampling='gumbel_softmax', backward_sampling='sigmoid',
+                 num_layers=2, method=None):
         super(RBMNet, self).__init__()
 
-        self.rbm_layer1 = OptimizedRBMAttentionLayer(
+        self.num_layers = num_layers
+        self.layers = nn.ModuleList()
+
+        # First layer: input_features -> hidden_dim per head (concat all heads)
+        self.layers.append(OptimizedRBMAttentionLayer(
             dataset.num_features, hidden_dim, n_hidden_units=n_heads,
-            is_concat=True, dropout=dropout
-        )
+            is_concat=True, dropout=dropout, residual=residual
+        ))
 
-        self.rbm_layer2 = OptimizedRBMAttentionLayer(
+        # Additional hidden layers if specified
+        # Input is hidden_dim * n_heads (from previous concat), output is hidden_dim per head
+        for _ in range(num_layers - 2):
+            self.layers.append(OptimizedRBMAttentionLayer(
+                hidden_dim * n_heads, hidden_dim, n_hidden_units=n_heads,
+                is_concat=True, dropout=dropout / 2, residual=residual
+            ))
+
+        # Output layer: hidden_dim * n_heads -> num_classes (single head, no concat)
+        self.layers.append(OptimizedRBMAttentionLayer(
             hidden_dim * n_heads, dataset.num_classes, n_hidden_units=1,
-            is_concat=False, dropout=dropout
-        )
+            is_concat=False, dropout=0.0, residual=residual
+        ))
 
-        debug(f"RBM net using attention with {ConditionalSampler.__name__} sampler and method {method.name}")
+        # Batch normalization layers
+        self.batch_norms = nn.ModuleList([
+            nn.BatchNorm1d(hidden_dim * n_heads) for _ in range(num_layers - 1)
+        ])
+
+        try:
+            debug(f"model statistics:")
+            input_shape = (1, dataset[0].num_nodes, dataset.num_features)
+            analyze_rbm_model(
+                self,
+                num_nodes=dataset[0].size(0),  # Number of nodes in your graph
+                in_features=dataset.num_features  # Input feature dimension
+            )
+        except Exception as e:
+            debug(f"Error printing model statistics: {e}")
+
+        debug(
+            f"RBM net using attention with {ConditionalSampler.__name__} sampler and method {method.name if method else 'None'}")
+        debug(f"\n")
 
     def reset_parameters(self):
-        for layer in [self.rbm_layer1, self.rbm_layer2]:
+        for layer in self.layers:
             for param in layer.parameters():
                 if param.dim() > 1:
                     nn.init.xavier_uniform_(param)
@@ -634,27 +695,42 @@ class RBMNet(torch.nn.Module):
                     nn.init.zeros_(param)
 
     def forward(self, data, return_loss=False, loss_type="reconstruction"):
+        t_total = time.time()
         x, edge_index = data.x, data.edge_index
         labels = data.y
 
-        # First RBM layer
-        if return_loss:
-            x, rbm_loss1 = self.rbm_layer1(x, edge_index, labels=labels, return_loss=True, loss_type=loss_type)
-        else:
-            x = self.rbm_layer1(x, edge_index)
+        total_rbm_loss = 0.0
+        # Forward through layers
+        for i, layer in enumerate(self.layers[:-1]):
+            t1 = time.time()
+            if return_loss:
+                x, rbm_loss = layer(x, edge_index, labels=labels, return_loss=True, loss_type=loss_type)
+                total_rbm_loss += rbm_loss
+            else:
+                x = layer(x, edge_index)
 
-        x = F.relu(x)
+            # Apply batch normalization if not in training mode or skip connections
+            if hasattr(self, 'batch_norms') and i < len(self.batch_norms):
+                if not self.training or x.size(0) > 1:  # Skip batch norm for single samples
+                    pass
+                    # x = self.batch_norms[i](x)
 
-        # Second RBM layer
-        if return_loss:
-            x, rbm_loss2 = self.rbm_layer2(x, edge_index, labels=labels, return_loss=True, loss_type=loss_type)
-        else:
-            x = self.rbm_layer2(x, edge_index)
+            # ReLU activation
+            t_relu = time.time()
+            x = F.relu(x)
+            debug(f"[ReLU] Time: {time.time() - t_relu:.4f} s")
 
+        # Output layer
+        t2 = time.time()
+        x = self.layers[-1](x, edge_index)
+        debug(f"[Layer{len(self.layers)} RBM] Time: {time.time() - t2:.4f} s")
+
+        # Log-softmax output
+        t_softmax = time.time()
         x = F.log_softmax(x, dim=1)
+        debug(f"[LogSoftmax] Time: {time.time() - t_softmax:.4f} s")
 
         if return_loss:
-            total_rbm_loss = rbm_loss1 + rbm_loss2
             return x, total_rbm_loss  # training gets both
         else:
             return x  # evaluation gets only logits
@@ -710,7 +786,9 @@ class RBMConvNet(torch.nn.Module):
             #print_model_statistics(self, input_shape)
         except Exception as e:
             debug(f"Error printing model statistics: {e}")
-            #debug(f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
+
+        debug(
+            f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name if method else 'None'}")
         debug(f"\n")
             #f"RBM CONV net using contrastive divergence with {ConditionalSampler.__name__} sampler and method {method.name}")
 
@@ -804,7 +882,12 @@ def get_model(model_name, dataset, k, alpha=0.5, residual=0.5,
         debug("Using default residual value of 0.5")
         residual = 0.5
     if model_name == 'RBMNet':
-        return RBMNet(dataset, **kwargs)
+        return RBMNet(dataset,
+                      k_steps=k,
+                      residual=residual,
+                      num_layers=num_layers,
+                      forward_sampling=forward_sampling,
+                      backward_sampling=backward_sampling, **kwargs)
     elif model_name == 'RBMConvNet':
         return RBMConvNet(dataset, k_steps=k, alpha=alpha,residual=residual,
                           num_layers=num_layers,

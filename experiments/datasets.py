@@ -1,7 +1,6 @@
 import os.path as osp
 import numpy as np
-import torch
-import torch_geometric
+
 import torch_geometric.transforms as T
 
 from torch_geometric.transforms import RandomNodeSplit
@@ -10,7 +9,6 @@ from torch_geometric.datasets import Planetoid, Amazon, Coauthor, Reddit, WikiCS
 from ogb.nodeproppred import PygNodePropPredDataset
 
 import torch
-import torch_geometric.data.data
 import torch_geometric.data.storage
 
 
@@ -237,9 +235,6 @@ def get_planetoid_dataset(name, normalize_features=False, transform=None, split=
     return dataset
 
 
-
-
-# Example usage with your function
 def get_planetoid_dataset_with_info(name, normalize_features=False, transform=None, split="public", print_info=True):
     """
     Extended version of your function that optionally prints split information.

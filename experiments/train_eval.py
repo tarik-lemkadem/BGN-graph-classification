@@ -43,7 +43,9 @@ def run(
     runs, 
     epochs, 
     lr,
+    loss,
     loss_type,
+    lambda_rbm,
     weight_decay, 
     early_stopping,  
     logger, 
@@ -52,6 +54,7 @@ def run(
     update_freq,
     gamma,
     alpha,
+    log_dict,
     hyperparam,
     save_dir='vis',
     class_names=None,
@@ -127,7 +130,7 @@ def run(
                 mask = {'train_mask': t_mask, 'val_mask': v_mask, 'test_mask': e_mask}
 
                 # Fixed training call with proper RBM loss handling
-                train_info = train(model, optimizer, data, t_mask, preconditioner, lam=0.5, lambda_rbm=0.5,
+                train_info = train(model, optimizer, data, t_mask, preconditioner, lam=0.5, lambda_rbm=lambda_rbm,
                                    rbm_loss_type=loss_type)
                 # free_energy - kl_divergence - cd - , reconstruction
 
@@ -158,7 +161,7 @@ def run(
                 })
 
                 # Optional: print progress every few epochs
-                if epoch % 10 == 0:
+                if epoch % 100 == 0:
                     print(f"Epoch {epoch}: Total Loss: {train_info['total_loss']:.4f}, "
                           f"Class Loss: {train_info['classification_loss']:.4f}, "
                           f"RBM Loss: {train_info['rbm_loss']:.4f}")
@@ -206,17 +209,33 @@ def run(
             duration.mean().item())
     )
 
-    save_results('GBN',
-                 dataset.name,
-                 split,
-                 loss.mean().item(),
-                 v_f1.mean().item(),
-                 v_f1.std().item(),
-                 acc.mean().item(),
-                 acc.std().item(),
-                 t_f1.mean().item(),
-                 t_f1.std().item(),
-                 duration.mean().item())
+
+    save_results(
+        method=log_dict['model'],
+        dataset=log_dict['dataset'],
+        split=log_dict['split'],
+        val_loss=loss.mean().item(),
+        val_f1= v_f1.mean().item(),
+        val_f1_std=v_f1.std().item(),
+        test_accuracy=acc.mean().item(),
+        test_accuracy_std=acc.std().item(),
+        test_f1=t_f1.mean().item(),
+        test_f1_std=t_f1.std().item(),
+        duration=duration.mean().item(),
+        optimizer=log_dict['optimizer'],
+        epochs=log_dict['epochs'],
+        runs=log_dict['runs'],
+        lr=log_dict['lr'],
+        k=log_dict['k'],
+        residual=log_dict['residual'],
+        forward_sampling=log_dict['forward_sampling'],
+        backward_sampling=log_dict['backward_sampling'],
+        num_layers=log_dict['num_layers'],
+        lambda_rbm=log_dict['lambda_rbm'],
+        loss_type=log_dict['loss_type'],
+        md_file=log_dict['md_file'],
+        csv_file=log_dict['csv_file']
+    )
 
     print(f"accuracies: {acc.tolist()}")
     ut.log_run_results_to_file(
@@ -829,7 +848,7 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
     classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
 
     # Combined loss: classification + weighted RBM reconstruction loss
-    total_loss = (1 - lam) * classification_loss + lambda_rbm * rbm_loss
+    total_loss = (1 - lambda_rbm) * classification_loss + lambda_rbm * rbm_loss
 
     #total_loss = rbm_loss
 
@@ -877,15 +896,23 @@ def evaluate(model, data, mask):
     return results
 
 
+import pandas as pd
+import os
+from datetime import datetime
 
-def save_results(method, dataset, split, val_loss, val_f1, val_f1_std, test_accuracy, test_accuracy_std, test_f1, test_f1_std,
-                 duration, md_file='run_results.md', csv_file='run_results.csv'):
+
+def save_results(method, dataset, split, val_loss, val_f1, val_f1_std,
+                 test_accuracy, test_accuracy_std, test_f1, test_f1_std,
+                 duration, optimizer, epochs, runs, lr, k, residual,
+                 forward_sampling, backward_sampling, num_layers,
+                 lambda_rbm, loss_type, md_file, csv_file):
     """
     Save node classification results to Markdown and CSV files, appending for multiple runs.
 
     Args:
+        method (str): Method name (e.g., 'RBMNet').
         dataset (str): Dataset name (e.g., 'Cora').
-        split (str): Split type (e.g., 'Public').
+        split (str): Split type (e.g., 'public').
         val_loss (float): Validation loss.
         val_f1 (float): Validation F1-score mean.
         val_f1_std (float): Validation F1-score standard deviation.
@@ -894,6 +921,17 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std, test_accu
         test_f1 (float): Test F1-score mean.
         test_f1_std (float): Test F1-score standard deviation.
         duration (float): Duration in seconds.
+        optimizer (str): Optimizer name.
+        epochs (int): Number of training epochs.
+        runs (int): Number of runs.
+        lr (float): Learning rate.
+        k (int): Number of CD steps.
+        residual (float): Residual connection weight.
+        forward_sampling (str): Forward sampling method.
+        backward_sampling (str): Backward sampling method.
+        num_layers (int): Number of layers.
+        lambda_rbm (float): RBM loss weight.
+        loss_type (str): Type of loss function.
         md_file (str): Path to Markdown file.
         csv_file (str): Path to CSV file.
     """
@@ -917,9 +955,21 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std, test_accu
 
     # Prepare data for saving
     data = {
+        'Timestamp': [datetime.now().strftime('%Y-%m-%d %H:%M:%S')],
         'Method': [method],
         'Dataset': [dataset],
         'Split': [split],
+        'Optimizer': [optimizer],
+        'Epochs': [epochs],
+        'Runs': [runs],
+        'LR': [lr],
+        'K-Steps': [k],
+        'Residual': [residual],
+        'Forward Sampling': [forward_sampling],
+        'Backward Sampling': [backward_sampling],
+        'Num Layers': [num_layers],
+        'Lambda RBM': [lambda_rbm],
+        'Loss Type': [loss_type],
         'Val Loss': [val_loss],
         'Val F1 (%)': [100 * val_f1],
         'Val F1 Std (%)': [100 * val_f1_std],
@@ -938,15 +988,25 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std, test_accu
     df.to_csv(csv_file, index=False)
 
     # Append to Markdown file
-    md_row = f"| {dataset} | {split} | {val_loss:.4f} | {100 * val_f1:.2f} ± {100 * val_f1_std:.2f} | {100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f} | {100 * test_f1:.2f} ± {100 * test_f1_std:.2f} | {duration:.3f} |\n"
-    if not os.path.exists(md_file):
-        md_content = """# GBM Node Classification Results
+    md_row = (
+        f"| {method} | {dataset} | {split} | {optimizer} | {epochs} | {runs} | "
+        f"{lr} | {k} | {residual} | {forward_sampling} | {backward_sampling} | "
+        f"{num_layers} | {lambda_rbm} | {loss_type} | "
+        f"{val_loss:.4f} | {100 * val_f1:.2f} ± {100 * val_f1_std:.2f} | "
+        f"{100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f} | "
+        f"{100 * test_f1:.2f} ± {100 * test_f1_std:.2f} | {duration:.3f} |\n"
+    )
 
-| Method  | Dataset | Split | Val Loss | Val F1 (%) | Test Accuracy (%) | Test F1 (%) | Duration (sec) |
-|---------|---------|-------|----------|------------|-------------------|-------------|---------------|
+    if not os.path.exists(md_file):
+        md_content = """# RBM Node Classification Results
+
+| Method | Dataset | Split | Optimizer | Epochs | Runs | LR | K | Residual | Forward Sampling | Backward Sampling | Layers | λ_RBM | Loss Type | Val Loss | Val F1 (%) | Test Accuracy (%) | Test F1 (%) | Duration (sec) |
+|--------|---------|-------|-----------|--------|------|----|----|----------|------------------|-------------------|--------|-------|-----------|----------|------------|-------------------|-------------|----------------|
 """
         with open(md_file, 'w') as f:
             f.write(md_content)
+
     with open(md_file, 'a') as f:
         f.write(md_row)
 
+    print(f"✅ Results saved to {csv_file} and {md_file}")
