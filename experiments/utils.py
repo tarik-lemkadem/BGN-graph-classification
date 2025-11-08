@@ -80,35 +80,43 @@ def log_run_results_to_file(
     std_acc = 100 * stdev(accs) if len(accs) > 1 else 0.0
     mean_time = mean(durations)
 
-    # New header order (metrics first)
+    # 🎨 Apply colors (HTML inline styles)
+    colored_acc = f"<span style='color:green;font-weight:bold'>{mean_acc:.2f}</span>"
+    colored_std = f"<span style='color:gray'>{std_acc:.2f}</span>"
+    colored_val_loss = f"<span style='color:red'>{mean_val_loss:.4f}</span>"
+    colored_time = f"<span style='color:blue'>{mean_time:.3f}</span>"
+
     headers = [
         "Test Acc (%)", "± Std", "Val Loss", "Time (s)",
-        "Dataset", "Split", "Runs", "Epochs", "Optimizer", "Preconditioner", "LR", "Weight Decay",
-        "Early Stop", "Momentum", "Eps", "Update Freq", "Gamma", "Alpha", "Hyperparam"
+        "Dataset", "Split", "Runs", "Epochs", "Optimizer", "Preconditioner",
+        "LR", "Weight Decay", "Early Stop", "Momentum", "Eps", "Update Freq",
+        "Gamma", "Alpha", "Hyperparam"
     ]
+
     values = [
-        f"{mean_acc:.2f}", f"{std_acc:.2f}", f"{mean_val_loss:.4f}", f"{mean_time:.3f}",
-        dataset_name, split_type, runs, epochs, str_optimizer, str_preconditioner, format_value(lr), format_value(weight_decay),
-        early_stopping, format_value(momentum), format_value(eps), format_value(update_freq), format_value(gamma),
+        colored_acc, colored_std, colored_val_loss, colored_time,
+        dataset_name, split_type, runs, epochs, str_optimizer, str_preconditioner,
+        format_value(lr), format_value(weight_decay), early_stopping, format_value(momentum),
+        format_value(eps), format_value(update_freq), format_value(gamma),
         format_value(alpha), str(hyperparam)
     ]
 
-    # Format markdown table
-
-    if not os.path.exists(os.path.exists(output_path)):
+    # Create or append Markdown table
+    if not os.path.exists(output_path):
         table = "| " + " | ".join(headers) + " |\n"
         table += "| " + " | ".join(["---"] * len(headers)) + " |\n"
-        table += "| " + " | ".join(map(str, values)) + " |\n"
         mode = "w"
     else:
-        table = "| " + " | ".join(map(str, values)) + " |\n"
-
+        table = ""
         mode = "a"
 
+    table += "| " + " | ".join(map(str, values)) + " |\n"
+
     with open(output_path, mode) as f:
-        f.write(table )
+        f.write(table)
 
     print(f"✅ Results written to: {output_path}")
+
 
 
 import pandas as pd

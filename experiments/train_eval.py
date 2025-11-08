@@ -161,7 +161,7 @@ def run(
                 })
 
                 # Optional: print progress every few epochs
-                if epoch % 100 == 0:
+                if epoch % 250 == 0:
                     print(f"Epoch {epoch}: Total Loss: {train_info['total_loss']:.4f}, "
                           f"Class Loss: {train_info['classification_loss']:.4f}, "
                           f"RBM Loss: {train_info['rbm_loss']:.4f}")
@@ -935,22 +935,23 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std,
         md_file (str): Path to Markdown file.
         csv_file (str): Path to CSV file.
     """
-    # Print results in the specified format
+    # ANSI color codes
+    BLUE = '\033[94m'
+    GREEN = '\033[92m'
+    YELLOW = '\033[93m'
+    RED = '\033[91m'
+    MAGENTA = '\033[95m'
+    CYAN = '\033[96m'
+    BOLD = '\033[1m'
+    RESET = '\033[0m'
+
+    # Print results with colored metrics
     print(
-        '\033[94mVal Loss:\033[0m {:.4f}, '
-        '\033[92mVal F1:\033[0m {:.2f} ± {:.2f}, '
-        '\033[93mTest Accuracy:\033[0m {:.2f} ± {:.2f}, '
-        '\033[91mTest F1:\033[0m {:.2f} ± {:.2f}, '
-        '\033[95mDuration:\033[0m {:.3f} sec'.format(
-            val_loss,
-            100 * val_f1,
-            100 * val_f1_std,
-            100 * test_accuracy,
-            100 * test_accuracy_std,
-            100 * test_f1,
-            100 * test_f1_std,
-            duration
-        )
+        f'{BLUE}Val Loss:{RESET} {val_loss:.4f}, '
+        f'{GREEN}Val F1:{RESET} {100 * val_f1:.2f} ± {100 * val_f1_std:.2f}, '
+        f'{YELLOW}Test Accuracy:{RESET} {100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f}, '
+        f'{RED}Test F1:{RESET} {100 * test_f1:.2f} ± {100 * test_f1_std:.2f}, '
+        f'{MAGENTA}Duration:{RESET} {duration:.3f} sec'
     )
 
     # Prepare data for saving
@@ -987,18 +988,20 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std,
         df = pd.concat([existing_df, df], ignore_index=True)
     df.to_csv(csv_file, index=False)
 
-    # Append to Markdown file
+    # Append to Markdown file with colored metrics
     md_row = (
         f"| {method} | {dataset} | {split} | {optimizer} | {epochs} | {runs} | "
         f"{lr} | {k} | {residual} | {forward_sampling} | {backward_sampling} | "
         f"{num_layers} | {lambda_rbm} | {loss_type} | "
-        f"{val_loss:.4f} | {100 * val_f1:.2f} ± {100 * val_f1_std:.2f} | "
-        f"{100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f} | "
-        f"{100 * test_f1:.2f} ± {100 * test_f1_std:.2f} | {duration:.3f} |\n"
+        f"<span style='color:blue'>{val_loss:.4f}</span> | "
+        f"<span style='color:green'>{100 * val_f1:.2f} ± {100 * val_f1_std:.2f}</span> | "
+        f"<span style='color:orange'>{100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f}</span> | "
+        f"<span style='color:red'>{100 * test_f1:.2f} ± {100 * test_f1_std:.2f}</span> | "
+        f"<span style='color:purple'>{duration:.3f}</span> |\n"
     )
 
     if not os.path.exists(md_file):
-        md_content = """# RBM Node Classification Results
+        md_content = """# GBN Node Classification Results  
 
 | Method | Dataset | Split | Optimizer | Epochs | Runs | LR | K | Residual | Forward Sampling | Backward Sampling | Layers | λ_RBM | Loss Type | Val Loss | Val F1 (%) | Test Accuracy (%) | Test F1 (%) | Duration (sec) |
 |--------|---------|-------|-----------|--------|------|----|----|----------|------------------|-------------------|--------|-------|-----------|----------|------------|-------------------|-------------|----------------|
@@ -1009,4 +1012,4 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std,
     with open(md_file, 'a') as f:
         f.write(md_row)
 
-    print(f"✅ Results saved to {csv_file} and {md_file}")
+    print(f"{CYAN}✅ Results saved to {csv_file} and {md_file}{RESET}")

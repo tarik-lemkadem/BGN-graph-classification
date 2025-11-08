@@ -1,0 +1,68 @@
+{
+  "dataset": "Cora",
+  "split": "public",
+  "normalize_features": true,
+  "model": "RBMNet",
+  "runs": 1,
+  "epochs": 200,
+  "optimizer": "Adam",
+  "lr": 0.01,
+  "weight_decay": 0.0005,
+  "early_stopping": 0,
+  "hidden": 16,
+  "dropout": 0.5,
+  "preconditioner": null,
+  "momentum": 0.9,
+  "eps": 0.01,
+  "update_freq": 50,
+  "gamma": null,
+  "alpha": null,
+  "k": 5,
+  "num_layers": 2,
+  "forward_sampling": "gumbel_softmax",
+  "backward_sampling": "sigmoid",
+  "loss": "cross_entropy",
+  "logger": "splits-Cora-RBMNet",
+  "md_file": "benchmark_results.md",
+  "csv_file": "benchmark_results.csv",
+
+  "loss_type": [
+    "cross_entropy",
+    "graph_smoothing",
+    "cd",
+    "reconstruction",
+    "normalized_reconstruction",
+    "contrastive_divergence",
+    "free_energy",
+    "kl_divergence",
+    "huber"
+  ],
+
+  "lambda_rbm": [
+    0.0,
+    0.1,
+    0.2,
+    0.3,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0
+  ],
+
+  "residual": [
+    0.1,
+    0.2,
+    0.3,
+    0.35,
+    0.4,
+    0.5,
+    0.6,
+    0.7,
+    0.8,
+    0.9,
+    1.0
+  ]
+}

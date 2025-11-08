@@ -96,8 +96,9 @@ num_layers=(
 
 
 losses=(
-  "supervised_contrastive"
-  "focal_classification"
+  #"supervised_contrastive"
+  #"focal_classification"
+  "cross_entropy"
   "graph_smoothing"
   "cd"
   "reconstruction"
@@ -105,8 +106,22 @@ losses=(
   "contrastive_divergence"
   "free_energy"
   "kl_divergence"
-  "cross_entropy"
   "huber"
+)
+
+
+lambdas=(
+  0.0
+  0.1
+  0.2
+  0.3
+  0.4
+  0.5
+  0.6
+  0.7
+  0.8
+  0.9
+  1.0
 )
 
 echo "Cora  benchmark"
@@ -115,28 +130,30 @@ echo "Cora  benchmark"
 
 
 
-for s in "${splits[@]}"; do
+for lm in "${lambdas[@]}"; do
   for l in "${losses[@]}"; do
-    #for r in "${sampling_methods[@]}"; do
-    echo "|====================================================================|"
-    echo "|====         Running with  loss=$l     split=$s       == =====|"
-    echo "|====================================================================|"
+    for r in "${residuals[@]}"; do
+      echo "|==========================================================================================================|"
+      echo "|==== ==        Running with  loss=$l     lambda=$lm       res=$r   == =====|"
+      echo "|==========================================================================================================|"
+
     python gcn.py \
       --dataset=Cora \
-      --split=${s}\
+      --split=public\
       --optimizer=Adam \
-      --logger=splits-Cora-RBMconvNet-${l} \
+      --logger=splits-Cora-RBMNet-${l}_${lm}_${r} \
       --epochs=200 \
       --runs=1 \
       --model=RBMNet \
       --lr=0.01 \
-      --loss=${l} \
+      --loss_type=${l} \
+      --lambda_rbm=${lm}\
       --k=5 \
-      --residual=0.35 \
+      --residual=${r} \
       --num_layers=2 \
       --forward_sampling=gumbel_softmax \
       --backward_sampling=sigmoid
-    #done
+    done
     #echo "===================================================================="
   done
   echo "===================================================================="
