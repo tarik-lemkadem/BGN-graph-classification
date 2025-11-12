@@ -24,9 +24,19 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
     - WikiCS
     - Reddit
     - OGBN: ogbn-arxiv, ogbn-products, etc.
+
+    Note: PPI is a graph-level classification dataset and returns a dict structure.
     """
     name_lower = name.lower()
     full_path = osp.join(root_dir, name_lower)
+
+    # Compose transforms
+    final_transform = []
+    if normalize_features:
+        final_transform.append(T.NormalizeFeatures())
+    if transform:
+        final_transform.append(transform)
+    final_transform = T.Compose(final_transform) if final_transform else None
 
     # Compose transforms
     final_transform = []
@@ -118,6 +128,13 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
     # PPI dataset
     elif name_lower == 'ppi':
         # PPI is a graph-level dataset, return the split datasets directly
+        print("\n" + "=" * 60)
+        print("WARNING: PPI is a graph-level classification dataset!")
+        print("It returns a dict with 'train', 'val', 'test' splits.")
+        print("Each split contains multiple graphs (not a single graph with node masks).")
+        print("This dataset is NOT compatible with node-level GNN training code.")
+        print("=" * 60 + "\n")
+
         dataset = {
             'train': PPI(full_path, split='train', transform=final_transform),
             'val': PPI(full_path, split='val', transform=final_transform),
@@ -138,6 +155,9 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
 
     # OGB Node Property Prediction datasets
     elif name_lower.startswith('ogbn-'):
+        import os
+        import shutil
+
         # Patch torch.load to force weights_only=False temporarily
         original_torch_load = torch.load
 
@@ -156,6 +176,30 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
 
         try:
             dataset = PygNodePropPredDataset(name=name_lower, root=full_path, transform=final_transform)
+        except Exception as e:
+            if "BadZipFile" in str(e) or "not a zip file" in str(e):
+                print(f"\n{'=' * 60}")
+                print("ERROR: Corrupted download detected!")
+                print(f"{'=' * 60}")
+                print(f"The dataset file for {name_lower} is corrupted.")
+                print(f"\nTo fix this, please delete the corrupted files and re-run:")
+                print(f"  rm -rf {full_path}")
+                print(f"\nOr manually delete the directory: {full_path}")
+                print(f"{'=' * 60}\n")
+
+                # Try to clean up automatically
+                try:
+                    if os.path.exists(full_path):
+                        print(f"Attempting to remove corrupted files...")
+                        shutil.rmtree(full_path)
+                        print(f"Removed: {full_path}")
+                        print(f"\nPlease re-run your script to download the dataset again.")
+                except Exception as cleanup_error:
+                    print(f"Could not automatically clean up: {cleanup_error}")
+                    print(f"Please manually delete: {full_path}")
+                raise
+            else:
+                raise
         finally:
             torch.load = original_torch_load
 
@@ -427,3 +471,39 @@ def print_dataset_split_info(dataset, dataset_name="Dataset"):
     print(f"{'=' * 50}\n")
 
 
+if __name__ == '__main__':
+    # Test Planetoid datasets
+    planetoid_names = ['Cora', 'CiteSeer', 'PubMed']
+    for name in planetoid_names:
+        print(f"\n{'#' * 60}")
+        print(f"Testing {name}")
+        print(f"{'#' * 60}")
+        dataset = get_dataset(name, split='public')
+
+    # Test Amazon datasets
+    amazon_names = ['Photo', 'Computers']
+    for name in amazon_names:
+        print(f"\n{'#' * 60}")
+        print(f"Testing {name}")
+        print(f"{'#' * 60}")
+        dataset = get_dataset(name)
+
+    # Test Coauthor datasets
+    coauthor_names = ['CS', 'Physics']
+    for name in coauthor_names:
+        print(f"\n{'#' * 60}")
+        print(f"Testing {name}")
+        print(f"{'#' * 60}")
+        dataset = get_dataset(name)
+
+    # Test WikiCS
+    print(f"\n{'#' * 60}")
+    print(f"Testing WikiCS")
+    print(f"{'#' * 60}")
+    dataset = get_dataset('WikiCS')
+
+    # Test Reddit
+    print(f"\n{'#' * 60}")
+    print(f"Testing Reddit")
+    print(f"{'#' * 60}")
+    dataset = get_dataset('Reddit')

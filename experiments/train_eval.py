@@ -18,6 +18,16 @@ from sklearn.metrics import f1_score, precision_score, recall_score
 
 device = torch.device('cuda:0' if torch.cuda.is_available() else 'cpu')
 
+GREEN = "\033[92m"
+RED = "\033[91m"
+RESET = "\033[0m"
+
+# Print colored device info
+if 'cuda' in device.type:
+    print(f"{GREEN}Using GPU: {torch.cuda.get_device_name(0)}{RESET}")
+else:
+    print(f"{RED}Using CPU{RESET}")
+
 path_runs = "runs"
 
 import pandas as pd

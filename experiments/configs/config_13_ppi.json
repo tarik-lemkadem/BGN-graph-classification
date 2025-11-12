@@ -1,0 +1,31 @@
+{
+  "dataset": "ogbn-products",
+  "split": "public",
+  "model": "RBMNet",
+  "runs": 1,
+  "epochs": 200,
+  "optimizer": "Adam",
+  "forward_sampling": "gumbel_softmax",
+  "backward_sampling": "sigmoid",
+  "logger": "best_practices",
+  "lr": [
+    0.001,
+    0.005,
+    0.01
+  ],
+  "k": [
+    3,
+    5,
+    7
+  ],
+  "residual": [
+    0.3,
+    0.5,
+    0.7
+  ],
+  "num_layers": 2,
+  "loss_type": "cd",
+  "lambda_rbm": 0.1,
+  "md_file": "results/benchmark_results.md",
+  "csv_file": "resultsbenchmark_results.csv"
+}
