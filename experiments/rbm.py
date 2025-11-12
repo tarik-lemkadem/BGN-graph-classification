@@ -7,6 +7,7 @@ from torch_geometric.nn import GCNConv
 from torch_geometric.utils import to_dense_adj
 from tqdm import tqdm
 
+
 import time
 
 from torch_scatter import scatter_add, scatter_softmax
@@ -797,7 +798,7 @@ class RBMConvNet(torch.nn.Module):
         for layer in self.layers:
             layer.reset_parameters()
 
-    def forward(self, data):
+    def forward(self, data, return_loss=False, loss_type="reconstruction"):
         x, edge_index = data.x, data.edge_index
 
         # Forward through layers
@@ -867,6 +868,85 @@ class HybridRBMNet(torch.nn.Module):
 
         return x
 
+from torch_geometric.nn import GATConv
+
+class GATNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=16, num_heads=16, num_layers=2, dropout=0.6):
+        super(GATNet, self).__init__()
+        in_dim = dataset.num_features
+        out_dim = dataset.num_classes
+
+        self.convs = nn.ModuleList()
+        self.bns = nn.ModuleList()
+
+        # Input layer
+        self.convs.append(GATConv(in_dim, hidden_dim, heads=num_heads, dropout=dropout))
+        self.bns.append(nn.BatchNorm1d(hidden_dim * num_heads))
+
+        # Hidden layers
+        for _ in range(num_layers - 2):
+            self.convs.append(GATConv(hidden_dim * num_heads, hidden_dim, heads=num_heads, dropout=dropout))
+            self.bns.append(nn.BatchNorm1d(hidden_dim * num_heads))
+
+        # Output layer (single head, no concat)
+        self.convs.append(GATConv(hidden_dim * num_heads, out_dim, heads=1, concat=False, dropout=dropout))
+        self.dropout = nn.Dropout(dropout)
+
+    def reset_parameters(self):
+        for conv in self.convs:
+            conv.reset_parameters()
+        for bn in self.bns:
+            bn.reset_parameters()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        for conv, bn in zip(self.convs[:-1], self.bns):
+            x = conv(x, edge_index)
+            x = bn(x)
+            x = F.elu(x)
+            x = self.dropout(x)
+        x = self.convs[-1](x, edge_index)
+        return x
+
+
+
+class GCNNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=128, num_layers=2, dropout=0.6):
+        super(GCNNet, self).__init__()
+        in_dim = dataset.num_features
+        out_dim = dataset.num_classes
+
+        self.convs = nn.ModuleList()
+        self.bns = nn.ModuleList()
+
+        # Input layer
+        self.convs.append(GCNConv(in_dim, hidden_dim))
+        self.bns.append(nn.BatchNorm1d(hidden_dim))
+
+        # Hidden layers
+        for _ in range(num_layers - 2):
+            self.convs.append(GCNConv(hidden_dim, hidden_dim))
+            self.bns.append(nn.BatchNorm1d(hidden_dim))
+
+        # Output layer
+        self.convs.append(GCNConv(hidden_dim, out_dim))
+        self.dropout = nn.Dropout(dropout)
+
+    def reset_parameters(self):
+        for conv in self.convs:
+            conv.reset_parameters()
+        for bn in self.bns:
+            bn.reset_parameters()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        for conv, bn in zip(self.convs[:-1], self.bns):
+            x = conv(x, edge_index)
+            x = bn(x)
+            x = F.relu(x)
+            x = self.dropout(x)
+        x = self.convs[-1](x, edge_index)
+        return x
 
 
 
@@ -896,5 +976,12 @@ def get_model(model_name, dataset, k, alpha=0.5, residual=0.5,
                           **kwargs)
     elif model_name == 'HybridRBMNet':
         return HybridRBMNet(dataset, k_steps=k, **kwargs)
+    elif model_name == 'GCNNet':
+        # GCN baseline
+        return GCNNet(dataset, hidden_dim=64, num_layers=2, dropout=0.6)
+
+    elif model_name == 'GATNet':
+        # GAT baseline
+        return GATNet(dataset, hidden_dim=8, num_heads=8, num_layers=2, dropout=0.6)
     else:
         raise ValueError(f"Unknown model name: {model_name}")

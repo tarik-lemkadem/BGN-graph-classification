@@ -1,0 +1,23 @@
+{
+  "dataset": "cora",
+  "split": "public",
+  "model": [
+    "RBMConvNet",
+    "GCNNet",
+    "GATNet"
+  ],
+  "runs": 1,
+  "epochs": 1000,
+  "optimizer": "Adam",
+  "forward_sampling": "gumbel_softmax",
+  "backward_sampling": "sigmoid",
+  "logger": "best_practices",
+  "lr": 0.01,
+  "k": 1,
+  "residual": 0.35,
+  "num_layers": 2,
+  "loss_type": "cd",
+  "lambda_rbm": 0.0,
+  "md_file": "results/benchmark_results.md",
+  "csv_file": "results/benchmark_results.csv"
+}

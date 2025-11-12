@@ -3,7 +3,7 @@
   "split": "public",
   "model": "RBMNet",
   "runs": 1,
-  "epochs": 200,
+  "epochs": 1000,
   "optimizer": "Adam",
   "forward_sampling": "gumbel_softmax",
   "backward_sampling": "sigmoid",

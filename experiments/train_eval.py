@@ -852,7 +852,11 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
     optimizer.zero_grad()
 
     # Get both logits and RBM loss from model
-    out, rbm_loss = model(data, return_loss=True, loss_type=rbm_loss_type)
+    if lambda_rbm != 0.0:
+        out, rbm_loss = model(data, return_loss=True, loss_type=rbm_loss_type)
+    else:
+        out = model(data, return_loss=False)
+        rbm_loss = 0.0
 
     # Classification loss
     classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
@@ -872,7 +876,7 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
     return {
         'total_loss': total_loss.item(),
         'classification_loss': classification_loss.item(),
-        'rbm_loss': rbm_loss.item()
+        'rbm_loss': rbm_loss.item() if isinstance(rbm_loss, torch.Tensor) else rbm_loss
     }
 
 
