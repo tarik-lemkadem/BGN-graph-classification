@@ -220,6 +220,63 @@ class EfficientRBMAttentionLayer(nn.Module):
         return output
 
 
+import torch
+
+EPS = 1e-8
+
+
+def sigmoid_sample(x: torch.Tensor) -> torch.Tensor:
+    """
+    Fast sigmoid sampling (continuous).
+    Assumes x can be logits or probabilities.
+    """
+    if x.min() < 0 or x.max() > 1:
+        return torch.sigmoid(x)
+    return torch.clamp(x, EPS, 1 - EPS)
+
+
+def sample_gumbel(shape: torch.Size, device: torch.device) -> torch.Tensor:
+    """Sample Gumbel(0, 1) noise efficiently."""
+    u = torch.rand(shape, device=device)
+    return -torch.log(-torch.log(torch.clamp(u, EPS, 1 - EPS)))
+
+
+def gumbel_softmax_sample(probs: torch.Tensor,
+                          temperature: float = 1.0,
+                          hard: bool = False,
+                          device: torch.device = None) -> torch.Tensor:
+    """
+    Gumbel-Softmax (Binary Concrete) sampling — differentiable relaxation of Bernoulli.
+
+    Args:
+        probs: Input tensor of probabilities (0–1) or logits.
+        temperature: Softness control (lower = more discrete).
+        hard: If True, discretize output but keep gradients via straight-through trick.
+        device: Optional device override.
+    """
+    device = device or probs.device
+
+    # Convert logits to probabilities if outside [0, 1]
+    if probs.min() < 0 or probs.max() > 1:
+        probs = torch.sigmoid(probs)
+    probs = torch.clamp(probs, EPS, 1 - EPS)
+
+    # Sample Gumbel noise
+    gumbel_noise = sample_gumbel(probs.shape, device)
+
+    # Compute binary logits and apply Gumbel trick
+    logits = torch.log(probs + EPS) - torch.log(1 - probs + EPS)
+    y = (logits + gumbel_noise) / temperature
+    samples = torch.sigmoid(y)
+
+    if hard:
+        # Straight-through estimator
+        samples_hard = (samples > 0.5).float()
+        samples = samples_hard - samples.detach() + samples
+
+    return samples
+
+
 class RBMContrastiveDivergenceLayer(nn.Module):
     """
     RBM layer that replaces GCN convolution with Contrastive Divergence
@@ -250,10 +307,8 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         self.neighbor_weight = nn.Parameter(torch.ones(1))
 
         if dropout > 0.001:
-            print(f"Dropout: {dropout}")
             self.dropout_layer = nn.Dropout(dropout)
 
-        debug(f"CD layer with {k_steps} folds using {forward_sampling} forward sampling and {backward_sampling} backward sampling")
 
 
     def aggregate_neighbors(self, x, edge_index):
@@ -281,6 +336,7 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         """Forward pass through RBM"""
         hidden_activation = self.hidden_bias + torch.matmul(visible, self.W)
 
+        #hidden_prob = gumbel_softmax_sample(hidden_activation, temperature=1.0, hard=False)
         hidden_prob = sampler.sample(hidden_activation, self.forward_sampling, temperature=1.0, force_clamp=True)
 
         #hidden_prob = conditional_sampling(hidden_activation, 'gumbel', temperature=1.0)
@@ -868,87 +924,415 @@ class HybridRBMNet(torch.nn.Module):
 
         return x
 
-from torch_geometric.nn import GATConv
 
-class GATNet(nn.Module):
-    def __init__(self, dataset, hidden_dim=16, num_heads=16, num_layers=2, dropout=0.6):
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch_geometric.nn import GATConv, GCNConv
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch_geometric.nn import GATConv, GCNConv
+
+
+class GATNet2(nn.Module):
+    """Graph Attention Network (GAT) baseline."""
+    def __init__(self, dataset, hidden_dim=128, num_layers=2, heads=8, dropout=0.6):
         super(GATNet, self).__init__()
         in_dim = dataset.num_features
         out_dim = dataset.num_classes
 
         self.convs = nn.ModuleList()
         self.bns = nn.ModuleList()
+        self.dropout = nn.Dropout(dropout)
+        self.num_layers = num_layers
 
         # Input layer
-        self.convs.append(GATConv(in_dim, hidden_dim, heads=num_heads, dropout=dropout))
-        self.bns.append(nn.BatchNorm1d(hidden_dim * num_heads))
+        self.convs.append(GATConv(in_dim, hidden_dim // heads, heads=heads, dropout=dropout))
+        self.bns.append(nn.BatchNorm1d(hidden_dim))
 
         # Hidden layers
         for _ in range(num_layers - 2):
-            self.convs.append(GATConv(hidden_dim * num_heads, hidden_dim, heads=num_heads, dropout=dropout))
-            self.bns.append(nn.BatchNorm1d(hidden_dim * num_heads))
+            self.convs.append(GATConv(hidden_dim, hidden_dim // heads, heads=heads, dropout=dropout))
+            self.bns.append(nn.BatchNorm1d(hidden_dim))
 
-        # Output layer (single head, no concat)
-        self.convs.append(GATConv(hidden_dim * num_heads, out_dim, heads=1, concat=False, dropout=dropout))
-        self.dropout = nn.Dropout(dropout)
+        # Output layer (1 head)
+        self.convs.append(GATConv(hidden_dim, out_dim, heads=1, concat=False, dropout=dropout))
+        self.print_model_stats()
 
-    def reset_parameters(self):
-        for conv in self.convs:
-            conv.reset_parameters()
-        for bn in self.bns:
-            bn.reset_parameters()
-
-    def forward(self, data, return_loss=False):
+    def forward(self, data):
         x, edge_index = data.x, data.edge_index
         for conv, bn in zip(self.convs[:-1], self.bns):
             x = conv(x, edge_index)
             x = bn(x)
             x = F.elu(x)
             x = self.dropout(x)
-        x = self.convs[-1](x, edge_index)
-        return x
+        return self.convs[-1](x, edge_index)
 
-
-
-class GCNNet(nn.Module):
-    def __init__(self, dataset, hidden_dim=128, num_layers=2, dropout=0.6):
-        super(GCNNet, self).__init__()
-        in_dim = dataset.num_features
-        out_dim = dataset.num_classes
-
-        self.convs = nn.ModuleList()
-        self.bns = nn.ModuleList()
-
-        # Input layer
-        self.convs.append(GCNConv(in_dim, hidden_dim))
-        self.bns.append(nn.BatchNorm1d(hidden_dim))
-
-        # Hidden layers
-        for _ in range(num_layers - 2):
-            self.convs.append(GCNConv(hidden_dim, hidden_dim))
-            self.bns.append(nn.BatchNorm1d(hidden_dim))
-
-        # Output layer
-        self.convs.append(GCNConv(hidden_dim, out_dim))
-        self.dropout = nn.Dropout(dropout)
-
+    # identical helper/stat functions as GCNNet
     def reset_parameters(self):
         for conv in self.convs:
             conv.reset_parameters()
         for bn in self.bns:
             bn.reset_parameters()
+    def get_num_params(self): return sum(p.numel() for p in self.parameters())
+    def get_trainable_params(self): return sum(p.numel() for p in self.parameters() if p.requires_grad)
+    def get_model_stats(self):
+        total = self.get_num_params()
+        return {'total_params': total, 'trainable_params': self.get_trainable_params(),
+                'model_size_mb': total * 4 / (1024 ** 2), 'num_layers': self.num_layers}
+    def print_model_stats(self):
+        stats = self.get_model_stats()
+        print("="*60, "\nGAT Model Statistics".center(60), "\n" + "="*60)
+        for k,v in stats.items(): print(f"{k:25s}: {v}")
+        print("="*60)
+
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch_geometric.nn import (
+    GATConv, GCNConv, APPNP, JumpingKnowledge, SGConv, TransformerConv, MessagePassing
+)
+from torch_geometric.utils import add_self_loops, degree
+
+# =====================================================================
+# 1️⃣ GATNet – full multi-head attention with residual & FFN (like GATv2)
+# =====================================================================
+class GATNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=32, num_heads=8, num_layers=3, dropout=0.6):
+        super(GATNet, self).__init__()
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.num_layers = num_layers
+        self.dropout = nn.Dropout(dropout)
+        self.attn_layers = nn.ModuleList()
+        self.bns = nn.ModuleList()
+
+        self.attn_layers.append(GATConv(in_dim, hidden_dim, heads=num_heads, dropout=dropout))
+        self.bns.append(nn.BatchNorm1d(hidden_dim * num_heads))
+
+        for _ in range(num_layers - 2):
+            self.attn_layers.append(GATConv(hidden_dim * num_heads, hidden_dim, heads=num_heads, dropout=dropout))
+            self.bns.append(nn.BatchNorm1d(hidden_dim * num_heads))
+
+        self.attn_layers.append(GATConv(hidden_dim * num_heads, out_dim, heads=1, concat=False, dropout=dropout))
+        self.feedforward = nn.Sequential(
+            nn.Linear(hidden_dim * num_heads, hidden_dim * num_heads),
+            nn.ReLU(),
+            nn.Linear(hidden_dim * num_heads, hidden_dim * num_heads)
+        )
+
+        self.print_model_stats()
 
     def forward(self, data, return_loss=False):
         x, edge_index = data.x, data.edge_index
-        for conv, bn in zip(self.convs[:-1], self.bns):
+        residual = x
+        for i, (conv, bn) in enumerate(zip(self.attn_layers[:-1], self.bns)):
             x = conv(x, edge_index)
             x = bn(x)
-            x = F.relu(x)
+            x = F.elu(x)
             x = self.dropout(x)
-        x = self.convs[-1](x, edge_index)
+            # add residual and feedforward block for complexity
+            if residual.shape == x.shape:
+                x = x + residual
+            x = x + self.feedforward(x)
+            residual = x
+        x = self.attn_layers[-1](x, edge_index)
         return x
 
+    def reset_parameters(self):
+        for conv in self.attn_layers:
+            conv.reset_parameters()
+        for bn in self.bns:
+            bn.reset_parameters()
+        for layer in self.feedforward:
+            if hasattr(layer, 'reset_parameters'):
+                layer.reset_parameters()
 
+    def get_num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'GATNet Model (Complex)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
+
+
+# =====================================================================
+# 2️⃣ GCNNet – residual + pre-activation + layer norm (like DeepGCN)
+# =====================================================================
+class GCNNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=128, num_layers=4, dropout=0.6):
+        super(GCNNet, self).__init__()
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.convs = nn.ModuleList()
+        self.norms = nn.ModuleList()
+        self.dropout = nn.Dropout(dropout)
+        self.num_layers = num_layers
+
+        self.convs.append(GCNConv(in_dim, hidden_dim))
+        self.norms.append(nn.LayerNorm(hidden_dim))
+        for _ in range(num_layers - 2):
+            self.convs.append(GCNConv(hidden_dim, hidden_dim))
+            self.norms.append(nn.LayerNorm(hidden_dim))
+        self.convs.append(GCNConv(hidden_dim, out_dim))
+        self.print_model_stats()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        residual = x
+        for conv, norm in zip(self.convs[:-1], self.norms):
+            x = norm(conv(x, edge_index))
+            x = F.relu(x)
+            x = self.dropout(x)
+            if x.shape == residual.shape:
+                x = x + residual
+            residual = x
+        return self.convs[-1](x, edge_index)
+
+    def reset_parameters(self):
+        for conv in self.convs:
+            conv.reset_parameters()
+        for norm in self.norms:
+            norm.reset_parameters()
+
+    def get_num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'GCNNet Model (Residual)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
+
+
+# =====================================================================
+# 3️⃣ APPNP – with deep MLP encoder + postprop normalization
+# =====================================================================
+class APPNPNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=256, K=10, alpha=0.1, dropout=0.6):
+        super(APPNPNet, self).__init__()
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.encoder = nn.Sequential(
+            nn.Linear(in_dim, hidden_dim),
+            nn.ReLU(),
+            nn.BatchNorm1d(hidden_dim),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim // 2),
+            nn.ReLU(),
+        )
+        self.prop = APPNP(K=K, alpha=alpha)
+        self.lin_out = nn.Linear(hidden_dim // 2, out_dim)
+        self.print_model_stats()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        x = self.encoder(x)
+        x = self.prop(x, edge_index)
+        return self.lin_out(x)
+
+    def reset_parameters(self):
+        for m in self.encoder:
+            if hasattr(m, 'reset_parameters'):
+                m.reset_parameters()
+        self.lin_out.reset_parameters()
+        self.prop.reset_parameters()
+
+    def get_num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'APPNP Model (Enhanced)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
+
+
+# =====================================================================
+# 4️⃣ JKNet – Deep variant with dropout, residuals, and attention pooling
+# =====================================================================
+class JKNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=128, num_layers=4, mode='cat', dropout=0.6):
+        super(JKNet, self).__init__()
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.convs = nn.ModuleList()
+        self.convs.append(GCNConv(in_dim, hidden_dim))
+        for _ in range(num_layers - 1):
+            self.convs.append(GCNConv(hidden_dim, hidden_dim))
+        self.jump = JumpingKnowledge(mode)
+        self.lin = nn.Linear(hidden_dim * num_layers if mode == 'cat' else hidden_dim, out_dim)
+        self.dropout = nn.Dropout(dropout)
+        self.att_gate = nn.Linear(hidden_dim, 1)
+        self.print_model_stats()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        xs = []
+        for conv in self.convs:
+            x = F.relu(conv(x, edge_index))
+            x = self.dropout(x)
+            xs.append(x)
+        x = self.jump(xs)
+        # adaptive layer weighting
+        gate = torch.sigmoid(self.att_gate(torch.stack(xs, dim=0)).mean(0))
+        x = x * gate
+        return self.lin(x)
+
+    def reset_parameters(self):
+        for conv in self.convs:
+            conv.reset_parameters()
+        self.lin.reset_parameters()
+        self.att_gate.reset_parameters()
+
+    def get_num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'JKNet Model (Adaptive)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
+
+
+# =====================================================================
+# 5️⃣ IterativeAlgoGNN – enhanced with proximal + gating mechanism
+# =====================================================================
+class IterativeAlgoGNN(MessagePassing):
+    def __init__(self, dataset, hidden_dim=128, num_layers=3, dropout=0.6):
+        super().__init__(aggr='add')
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.num_layers = num_layers
+        self.dropout = nn.Dropout(dropout)
+        self.linears = nn.ModuleList([nn.Linear(in_dim if i == 0 else hidden_dim, hidden_dim) for i in range(num_layers)])
+        self.gate = nn.Sequential(nn.Linear(hidden_dim, hidden_dim), nn.Sigmoid())
+        self.out_lin = nn.Linear(hidden_dim, out_dim)
+        self.alpha = nn.Parameter(torch.tensor(0.1))
+        self.print_model_stats()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        for lin in self.linears:
+            agg = self.propagate(edge_index, x=x)
+            x_new = F.relu(lin(agg))
+            gate = self.gate(x_new)
+            x = (1 - self.alpha) * x + self.alpha * gate * x_new
+            x = self.dropout(x)
+        return self.out_lin(x)
+
+    def message(self, x_j): return x_j
+    def reset_parameters(self):
+        for lin in self.linears: lin.reset_parameters()
+        self.out_lin.reset_parameters()
+
+    def get_num_params(self): return sum(p.numel() for p in self.parameters())
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'IterativeAlgoGNN (Complex)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
+
+
+# =====================================================================
+# 6️⃣ EnergyTransformerNet – deeper + FFN + layer norm (as in paper)
+# =====================================================================
+class EnergyTransformerNet(nn.Module):
+    def __init__(self, dataset, hidden_dim=128, num_layers=3, heads=4, dropout=0.5):
+        super(EnergyTransformerNet, self).__init__()
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.layers = nn.ModuleList()
+        for i in range(num_layers):
+            self.layers.append(TransformerConv(in_dim if i == 0 else hidden_dim, hidden_dim // heads,
+                                               heads=heads, dropout=dropout))
+        self.norms = nn.ModuleList([nn.LayerNorm(hidden_dim) for _ in range(num_layers)])
+        self.ffn = nn.Sequential(nn.Linear(hidden_dim, hidden_dim * 2), nn.ReLU(), nn.Linear(hidden_dim * 2, hidden_dim))
+        self.lin = nn.Linear(hidden_dim, out_dim)
+        self.dropout = nn.Dropout(dropout)
+        self.print_model_stats()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        for conv, norm in zip(self.layers, self.norms):
+            residual = x
+            x = conv(x, edge_index)
+            x = F.relu(x)
+            x = self.dropout(x)
+            x = norm(x + residual)
+            x = x + self.ffn(x)
+        return self.lin(x)
+
+    def reset_parameters(self):
+        for conv in self.layers:
+            conv.reset_parameters()
+        for norm in self.norms:
+            norm.reset_parameters()
+        for layer in self.ffn:
+            if hasattr(layer, 'reset_parameters'):
+                layer.reset_parameters()
+        self.lin.reset_parameters()
+
+    def get_num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'EnergyTransformerNet (Full)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
+
+
+# =====================================================================
+# 7️⃣ SimpleGCNNet – as in ICML, but with realistic training depth
+# =====================================================================
+class SimpleGCNNet(nn.Module):
+    """
+    SimpleGCN from Wu et al. (ICML): reduces complexity by linearizing propagation.
+    Here extended with normalization and controlled dropout for fair runtime comparison.
+    """
+    def __init__(self, dataset, K=2, cached=True, dropout=0.5):
+        super(SimpleGCNNet, self).__init__()
+        in_dim, out_dim = dataset.num_features, dataset.num_classes
+        self.K = K
+        self.prop = SGConv(in_dim, out_dim, K=K, cached=cached)
+        self.dropout = nn.Dropout(dropout)
+        self.norm = nn.LayerNorm(out_dim)
+        self.print_model_stats()
+
+    def forward(self, data, return_loss=False):
+        x, edge_index = data.x, data.edge_index
+        x = self.dropout(x)
+        x = self.prop(x, edge_index)
+        x = self.norm(x)
+        return x
+
+    def reset_parameters(self):
+        self.prop.reset_parameters()
+        self.norm.reset_parameters()
+
+    def get_num_params(self):
+        return sum(p.numel() for p in self.parameters())
+
+    def print_model_stats(self):
+        total = self.get_num_params()
+        print("="*60)
+        print(f"{'SimpleGCN Model (ICML Variant)':^60}")
+        print("="*60)
+        print(f"Total Params: {total:,} | Model Size: {total*4/(1024**2):.2f} MB")
+        print("="*60)
 
 def get_model(model_name, dataset, k, alpha=0.5, residual=0.5,
               num_layers=2,
@@ -983,5 +1367,20 @@ def get_model(model_name, dataset, k, alpha=0.5, residual=0.5,
     elif model_name == 'GATNet':
         # GAT baseline
         return GATNet(dataset, hidden_dim=8, num_heads=8, num_layers=2, dropout=0.6)
+    elif model_name == 'APPNPNet':
+        # APPNP baseline
+        return APPNPNet(dataset, hidden_dim=64, K=10, alpha=0.1, dropout=0.6)
+    elif model_name == 'JKNet':
+        # JKNet baseline
+        return JKNet(dataset, hidden_dim=64, num_layers=2, dropout=0.6)
+    elif model_name == 'SimpleGCNNet':
+        # Simplified GCN baseline
+        return SimpleGCNNet(dataset, K=2)
+    elif model_name == 'IterativeAlgoGNN':
+        # Iterative AlgoGNN baseline
+        return IterativeAlgoGNN(dataset, hidden_dim=64, num_layers=2, dropout=0.6)
+    elif model_name == 'EnergyTransformerNet':
+        # Energy Transformer baseline
+        return EnergyTransformerNet(dataset, hidden_dim=64, num_layers=2, dropout=0.6)
     else:
         raise ValueError(f"Unknown model name: {model_name}")

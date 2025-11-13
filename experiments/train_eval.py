@@ -171,7 +171,7 @@ def run(
                 })
 
                 # Optional: print progress every few epochs
-                if epoch % 250 == 0:
+                if epoch % 1250 == 0:
                     print(f"Epoch {epoch}: Total Loss: {train_info['total_loss']:.4f}, "
                           f"Class Loss: {train_info['classification_loss']:.4f}, "
                           f"RBM Loss: {train_info['rbm_loss']:.4f}")
