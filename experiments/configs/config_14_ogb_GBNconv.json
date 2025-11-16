@@ -1,0 +1,41 @@
+{
+  "dataset": "ogbn-mag",
+  "split": "public",
+  "model": "RBMConvNet",
+  "runs": 1,
+  "epochs": 200,
+  "optimizer": "Adam",
+  "forward_sampling": [
+    "sigmoid"
+  ],
+  "backward_sampling": "sigmoid",
+  "logger": "best_practices",
+  "lr": 0.01,
+  "k": [
+    1,
+    2,
+    3,
+    5,
+    7
+  ],
+  "residual": [
+    0.0,
+    0.2,
+    0.3,
+    0.35,
+    0.4,
+    0.5,
+    0.7,
+    0.8
+  ],
+  "num_layers": [
+    2,
+    3,
+    4,
+    5
+  ],
+  "loss_type": "cd",
+  "lambda_rbm": 0.0,
+  "md_file": "results/benchmark_results.md",
+  "csv_file": "results/benchmark_results.csv"
+}

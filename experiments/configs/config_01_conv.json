@@ -4,10 +4,13 @@
   "model": [
     "RBMConvNet",
     "GCNNet",
-    "GATNet"
+    "GATNet",
+    "APPNPNet",
+    "JKNet",
+    "SimpleGCNNet"
   ],
-  "runs": 1,
-  "epochs": 1000,
+  "runs": 5,
+  "epochs": 500,
   "optimizer": "Adam",
   "forward_sampling": "gumbel_softmax",
   "backward_sampling": "sigmoid",

@@ -3,8 +3,9 @@ import numpy as np
 
 import torch
 import torch_geometric.transforms as T
-from torch_geometric.transforms import RandomNodeSplit
-from torch_geometric.datasets import Planetoid, Amazon, Coauthor, Reddit, WikiCS, PPI
+from torch_geometric.transforms import RandomNodeSplit, ToSparseTensor
+from torch_geometric.datasets import Planetoid, Amazon, Coauthor, Reddit, WikiCS, PPI, WebKB, Actor
+
 from ogb.nodeproppred import PygNodePropPredDataset
 import torch_geometric.data.storage
 from torch_geometric.data.data import DataTensorAttr
@@ -125,6 +126,35 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
             data.train_mask = data.train_mask[:, 0].bool()
             dataset.data = data
 
+    # WebKB datasets: Cornell, Texas, Wisconsin
+    elif name_lower in ['cornell', 'texas', 'wisconsin']:
+        dataset = WebKB(full_path, name=name_lower.capitalize(), transform=final_transform)
+
+        # Add train/val/test masks (WebKB has none)
+        data = dataset[0]
+        transform_split = RandomNodeSplit(
+            split='train_rest',
+            num_val=0.1,
+            num_test=0.8  # WebKB small -> keep more for testing
+        )
+        data = transform_split(data)
+        dataset.data = data
+
+    # Actor dataset
+    elif name_lower in ['actor']:
+        dataset = Actor(full_path, transform=final_transform)
+
+        # Add train/val/test masks (Actor has none)
+        data = dataset[0]
+        transform_split = RandomNodeSplit(
+            split='train_rest',
+            num_val=0.1,
+            num_test=0.8
+        )
+        data = transform_split(data)
+        dataset.data = data
+
+
     # PPI dataset
     elif name_lower == 'ppi':
         # PPI is a graph-level dataset, return the split datasets directly
@@ -154,11 +184,17 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
         return dataset
 
     # OGB Node Property Prediction datasets
+    # OGB Node Property Prediction datasets (robust, persistent edge_index)
     elif name_lower.startswith('ogbn-'):
         import os
         import shutil
 
-        # Patch torch.load to force weights_only=False temporarily
+        # --- NOTE ---
+        # Do NOT include T.ToSparseTensor() in final_transform here.
+        # ToSparseTensor may remove/replace edge_index and cause later accesses to see None.
+        final_transform = T.Compose([T.NormalizeFeatures()])
+
+        # Patch torch.load temporarily to avoid weights_only=True errors
         original_torch_load = torch.load
 
         def patched_torch_load(*args, **kwargs):
@@ -167,67 +203,144 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
 
         torch.load = patched_torch_load
 
-        # Patch pickle to allow PyG classes like DataEdgeAttr
+        # Allow DataEdgeAttr in pickle (OGB edge attributes)
         try:
             from torch_geometric.data.data import DataEdgeAttr
             torch.serialization.add_safe_globals([DataEdgeAttr])
         except Exception as e:
             print("Warning: DataEdgeAttr not registered:", e)
 
+        # Load dataset
         try:
             dataset = PygNodePropPredDataset(name=name_lower, root=full_path, transform=final_transform)
         except Exception as e:
+            # Handle corrupted downloads
             if "BadZipFile" in str(e) or "not a zip file" in str(e):
-                print(f"\n{'=' * 60}")
-                print("ERROR: Corrupted download detected!")
-                print(f"{'=' * 60}")
-                print(f"The dataset file for {name_lower} is corrupted.")
-                print(f"\nTo fix this, please delete the corrupted files and re-run:")
-                print(f"  rm -rf {full_path}")
-                print(f"\nOr manually delete the directory: {full_path}")
-                print(f"{'=' * 60}\n")
+                print("\n" + "=" * 60)
+                print("ERROR: Corrupted OGB dataset download!")
+                print("=" * 60)
+                print(f"Delete directory: {full_path}")
+                print("=" * 60 + "\n")
 
-                # Try to clean up automatically
-                try:
-                    if os.path.exists(full_path):
-                        print(f"Attempting to remove corrupted files...")
+                if os.path.exists(full_path):
+                    try:
                         shutil.rmtree(full_path)
-                        print(f"Removed: {full_path}")
-                        print(f"\nPlease re-run your script to download the dataset again.")
-                except Exception as cleanup_error:
-                    print(f"Could not automatically clean up: {cleanup_error}")
-                    print(f"Please manually delete: {full_path}")
+                        print(f"Deleted corrupted directory: {full_path}")
+                    except Exception as cleanup_error:
+                        print(f"Failed to delete directory: {cleanup_error}")
+
                 raise
             else:
+                print(f"Error loading {name_lower}: {e}")
                 raise
         finally:
+            # Always restore torch.load
             torch.load = original_torch_load
 
-        # Build train/val/test masks manually
-        split_idx = dataset.get_idx_split()
+        # Extract data and split indices
         data = dataset[0]
-        data.y = data.y.view(-1)  # flatten in case shape is (N,1)
+        split_idx = dataset.get_idx_split()
 
-        # Create masks as tensors
+        # Remove dense edge_attr to save RAM if present
+        if getattr(data, 'edge_attr', None) is not None:
+            print(f"Removing edge_attr: {data.edge_attr.shape}")
+            data.edge_attr = None
+
+        # Helper to ensure persistent edge_index
+        def ensure_persistent_edge_index(dataset, data):
+            """
+            Ensure data.edge_index exists and persists in dataset.data.
+            This function:
+              - builds edge_index from adj_t if needed
+              - writes the fixed data back to dataset.data
+              - disables dataset.transform to prevent reapplication
+            """
+            # If edge_index missing, try to derive from adj_t
+            if getattr(data, 'edge_index', None) is None:
+                if getattr(data, 'adj_t', None) is None:
+                    raise ValueError("No graph structure: missing both edge_index and adj_t")
+
+                # Convert adj_t -> torch sparse COO -> indices
+                coo = data.adj_t.to_torch_sparse_coo_tensor().coalesce()
+                ei = coo.indices()
+                # Remove self-loops (if desired)
+                mask = ei[0] != ei[1]
+                ei = ei[:, mask]
+                data.edge_index = ei
+                print(f"[FIX] Built edge_index from adj_t: {data.edge_index.shape}")
+            else:
+                # If edge_index exists, ensure it's a Tensor (not None)
+                print(f"[INFO] edge_index present: {data.edge_index.shape}")
+
+            # Persist fixed data in dataset and disable transform to avoid reapplication:
+            dataset.data = data
+            dataset.transform = None  # IMPORTANT: prevents transform from being re-applied on each __getitem__
+            return dataset, data
+
+        # Apply the helper to persist edge_index
+        dataset, data = ensure_persistent_edge_index(dataset, data)
+
+        # Sanity debug prints to ensure persistence (these should remain valid later)
+        print(f"[DEBUG] After persist -> edge_index is None? {data.edge_index is None}")
+        print(f"[DEBUG] edge_index shape: {None if data.edge_index is None else data.edge_index.shape}")
+        if data.edge_index is None:
+            raise RuntimeError("edge_index unexpectedly None immediately after ensure_persistent_edge_index()")
+
+        # Count edges (undirected assumption)
+        num_edges = data.edge_index.shape[1] // 2 if data.edge_index.numel() else 0
+        print(f"Nodes: {data.num_nodes}, Edges: {num_edges:,}")
+        print(f"Adj type: {type(getattr(data, 'adj_t', None))}")
+        print(f"RAM used: {__import__('psutil').Process().memory_info().rss / 1e9:.2f} GB")
+
+        # Build train / valid / test masks
+        data.y = data.y.reshape(-1).contiguous()
         train_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
-        train_mask[split_idx["train"]] = True
         val_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
-        val_mask[split_idx["valid"]] = True
         test_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+        train_mask[split_idx["train"]] = True
+        val_mask[split_idx["valid"]] = True
         test_mask[split_idx["test"]] = True
 
-        # Assign masks to data object
         data.train_mask = train_mask
         data.val_mask = val_mask
         data.test_mask = test_mask
 
-        # Update the dataset's data
+        # Persist masks into dataset.data as well
         dataset.data.train_mask = train_mask
         dataset.data.val_mask = val_mask
         dataset.data.test_mask = test_mask
 
+        # Final safety debug: reading dataset[0] should return the same data (no transform applied)
+        d0 = dataset[0]
+        print(f"[DEBUG FINAL] dataset[0].edge_index is None? {getattr(d0, 'edge_index', None) is None}")
+        if getattr(d0, 'edge_index', None) is None:
+            # This indicates transforms are still being applied somewhere else.
+            raise RuntimeError(
+                "edge_index vanished after reloading dataset[0]. This implies some external code or transform "
+                "is still replacing data (e.g., another transform applied elsewhere)."
+            )
+        if hasattr(data, 'adj_t') and data.adj_t is not None:
+            coo = data.adj_t.to_torch_sparse_coo_tensor().coalesce()
+            data.edge_index = coo.indices()
+            print(f"\nConverted adj_t to edge_index: {data.edge_index.shape[1]}")
+        if hasattr(data, 'edge_index'):
+            if data.edge_index is not None:
+                print(f"edge index shape: {data.edge_index.shape}")
+            else:
+                print(f"edge index object: {data.edge_index}")
+        else:
+            print("No edge_index attribute found.")
+        num_edges = data.edge_index.shape[1] // 2  # undirected graph
+
+        print(f"Nodes: {data.num_nodes}, Edges: {num_edges:,}")
+        print(f"Adj type: {type(data.adj_t) if hasattr(data, 'adj_t') else 'None'}")
+        print(f"RAM used: {__import__('psutil').Process().memory_info().rss / 1e9:.2f} GB")
+        print(f"Number of edges: {data.edge_index.shape[1]:,}")  # <-- NOW SAFE
+
+
     else:
         raise ValueError(f"Dataset '{name}' is not supported.")
+
 
     # Print dataset info for standard datasets
     print_dataset_split_info(dataset, name)
@@ -457,7 +570,7 @@ def print_dataset_split_info(dataset, dataset_name="Dataset"):
     print(f"{'=' * 50}")
     print(f"Total nodes: {total_nodes:,}")
     print(f"Number of features: {data.num_features if hasattr(data, 'num_features') else data.x.shape[1]}")
-    print(f"Number of edges: {data.edge_index.shape[1]:,}")
+
     if hasattr(dataset, 'num_classes'):
         print(f"Number of classes: {dataset.num_classes}")
     elif hasattr(data, 'y'):

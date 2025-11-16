@@ -31,15 +31,12 @@ def generate_parameter_grid(config: Dict[str, Any]) -> List[Dict[str, Any]]:
             fixed_params[key] = value
 
     if not sweep_params:
-        # No sweep parameters, return single config
-        return [config]
+        return [config]  # no sweeps
 
-    # Generate all combinations
     keys = sorted(sweep_params.keys())
     values = [sweep_params[k] for k in keys]
     combinations = list(itertools.product(*values))
 
-    # Create config for each combination
     configs = []
     for combo in combinations:
         cfg = fixed_params.copy()
@@ -80,43 +77,52 @@ if __name__ == '__main__':
     print(f"\nLoading configuration from: {args.config}")
     config = load_config(args.config)
 
-    # Generate parameter grid
+    # Generate all param sweep combinations
     param_configs = generate_parameter_grid(config)
     print(f"Generated {len(param_configs)} configuration(s) for execution")
 
-    # Extract dataset parameters (assumed to be fixed)
-    dataset_name = config.get('dataset', 'Cora')
-    normalize_features = config.get('normalize_features', True)
-    split = config.get('split', 'public')
+    # --------------------------------------------------
+    # LOAD ALL REQUIRED DATASETS ONCE
+    # --------------------------------------------------
+    dataset_names = config.get("dataset", ["cora"])
+    if not isinstance(dataset_names, list):
+        dataset_names = [dataset_names]
 
-    # Load dataset once
-    print(f"\n{'=' * 60}")
-    print("Loading dataset (once for all experiments)")
-    print(f"   Dataset: {dataset_name}")
-    print(f"   Split: {split}")
-    print(f"{'=' * 60}\n")
+    normalize_features = config.get("normalize_features", True)
+    split = config.get("split", "public")
 
-    print("Loading dataset...", end='', flush=True)
-    start_time = time.time()
-    dataset = get_dataset(
-        name=dataset_name,
-        normalize_features=normalize_features,
-        split=split
-    )
-    load_time = time.time() - start_time
-    print(f" Done ({load_time:.2f}s)")
+    print("\n============================================")
+    print(" Loading required datasets ONCE each ")
+    print("============================================\n")
 
-    # Print dataset info
-    #print(f"   Nodes: {dataset[0].x.shape[0]}")
-    #print(f"   Features: {dataset.num_features}")
-    #print(f"   Classes: {dataset.num_classes}")
-    #print(f"   Edges: {dataset[0].edge_index.shape[1]}")
+    loaded_datasets = {}
 
-    # Track total experiment time
+    for ds_name in dataset_names:
+        print(f"Loading dataset '{ds_name}' (split={split})...", end='', flush=True)
+        start_t = time.time()
+
+        loaded_datasets[ds_name] = get_dataset(
+            name=ds_name,
+            normalize_features=normalize_features,
+            split=split
+        )
+
+        print(f" Done ({time.time() - start_t:.2f}s)")
+
+    # --------------------------------------------------
+    # Run all experiment configurations
+    # --------------------------------------------------
+    import torch
+    import psutil, os
+
+    def get_cpu_ram():
+        process = psutil.Process(os.getpid())
+        return process.memory_info().rss / 1024 ** 2  # MB
+
     total_experiment_start = time.time()
 
-    # Run all configurations
     for exp_idx, exp_config in enumerate(param_configs, 1):
+
         print(f"\n{'=' * 60}")
         print(f"Experiment {exp_idx}/{len(param_configs)}")
         print(f"{'=' * 60}")
@@ -127,10 +133,19 @@ if __name__ == '__main__':
             if key not in ['logger', 'md_file', 'csv_file']:
                 print(f"   {key}: {value}")
 
-        # Initialize model for this configuration
+        # --------------------------------------------
+        # RETRIEVE PRELOADED DATASET
+        # --------------------------------------------
+        dataset_name = exp_config.get("dataset", dataset_names[0])
+        dataset = loaded_datasets[dataset_name]
+
+        # --------------------------------------------
+        # INITIALIZE MODEL
+        # --------------------------------------------
         print(f"\nInitializing model...", end='', flush=True)
         start_time = time.time()
-        model_name = exp_config.get('model', 'RBMNet')
+
+        model_name = exp_config.get('model', 'RBMConvNet')
         model = get_model(
             model_name,
             dataset,
@@ -141,18 +156,20 @@ if __name__ == '__main__':
             forward_sampling=exp_config.get('forward_sampling', 'gumbel_softmax'),
             backward_sampling=exp_config.get('backward_sampling', 'sigmoid')
         )
+
         init_time = time.time() - start_time
         print(f" Done ({init_time:.2f}s)")
 
-        # Print model info
         total_params = sum(p.numel() for p in model.parameters())
         trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
         print(f"   Total parameters: {total_params:,}")
         print(f"   Trainable parameters: {trainable_params:,}")
 
-        # Create log dictionary
+        if torch.cuda.is_available():
+            torch.cuda.reset_peak_memory_stats()
+
         log_dict = {
-            'model': exp_config.get('model', 'RBMNet'),
+            'model': model_name,
             'dataset': dataset_name,
             'split': split,
             'optimizer': exp_config.get('optimizer', 'Adam'),
@@ -170,7 +187,6 @@ if __name__ == '__main__':
             'csv_file': exp_config.get('csv_file', 'benchmark_results.csv')
         }
 
-        # Create kwargs for run function
         kwargs = {
             'dataset': dataset,
             'model': model,
@@ -192,25 +208,28 @@ if __name__ == '__main__':
             'gamma': exp_config.get('gamma', None),
             'alpha': exp_config.get('alpha', None),
             'log_dict': log_dict,
-            'visualize_classes':False,
+            'visualize_classes': False,
             'hyperparam': None
         }
 
         print("\nStarting training...")
         print("=" * 60 + "\n")
 
-        # Run experiment
         exp_start = time.time()
         run(**kwargs)
         exp_time = time.time() - exp_start
 
+        gpu_peak = torch.cuda.max_memory_allocated() / 1024 ** 2 if torch.cuda.is_available() else 0
+        cpu_peak = get_cpu_ram()
+
+        num_samples = len(dataset)
+        throughput = num_samples * exp_config.get('epochs', 200) / exp_time
+
         print(f"\nExperiment {exp_idx} completed in {exp_time:.2f}s")
+        print(f"   Peak GPU VRAM usage: {gpu_peak:.2f} MB")
+        print(f"   Peak CPU RAM usage: {cpu_peak:.2f} MB")
+        print(f"   Throughput: {throughput:.2f} samples/sec\n")
 
     total_experiment_time = time.time() - total_experiment_start
-
-    print("\n" + "=" * 60)
-    print("All experiments completed!")
-    print(f"Total experiments: {len(param_configs)}")
-    print(f"Total time: {total_experiment_time:.2f}s")
-    print(f"Average time per experiment: {total_experiment_time / len(param_configs):.2f}s")
+    print(f"\nAll experiments completed in {total_experiment_time:.2f}s")
     print("=" * 60)

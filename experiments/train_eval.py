@@ -845,7 +845,6 @@ def visualize_class_distribution_backup(
     return report_df, clustering_results
 
 
-# Fix 1: Update the train function to properly use RBM loss
 def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lambda_rbm=0.5,
           rbm_loss_type="cd"):
     model.train()
@@ -859,6 +858,17 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
         rbm_loss = 0.0
 
     # Classification loss
+
+    #print(data.y.shape)
+    #print(data.y[0])
+    if data.y.dim() == 2:
+        if data.y.size(1) > 1:
+            data.y = data.y.argmax(dim=1)
+        else:
+            data.y = data.y.view(-1)
+
+        # Ensure 1D
+    data.y = data.y.long().view(-1)
     classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
 
     # Combined loss: classification + weighted RBM reconstruction loss
@@ -883,7 +893,6 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
 
 
 
-# Fix 3: Update evaluate function to not use RBM loss during evaluation
 def evaluate(model, data, mask):
     model.eval()
     with torch.no_grad():
@@ -960,13 +969,13 @@ def save_results(method, dataset, split, val_loss, val_f1, val_f1_std,
     RESET = '\033[0m'
 
     # Print results with colored metrics
-    print(
-        f'{BLUE}Val Loss:{RESET} {val_loss:.4f}, '
-        f'{GREEN}Val F1:{RESET} {100 * val_f1:.2f} ± {100 * val_f1_std:.2f}, '
-        f'{YELLOW}Test Accuracy:{RESET} {100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f}, '
-        f'{RED}Test F1:{RESET} {100 * test_f1:.2f} ± {100 * test_f1_std:.2f}, '
-        f'{MAGENTA}Duration:{RESET} {duration:.3f} sec'
-    )
+    #print(
+    #    f'{BLUE}Val Loss:{RESET} {val_loss:.4f}, '
+    #    f'{GREEN}Val F1:{RESET} {100 * val_f1:.2f} ± {100 * val_f1_std:.2f}, '
+    #    f'{YELLOW}Test Accuracy:{RESET} {100 * test_accuracy:.2f} ± {100 * test_accuracy_std:.2f}, '
+    #    f'{RED}Test F1:{RESET} {100 * test_f1:.2f} ± {100 * test_f1_std:.2f}, '
+    #    f'{MAGENTA}Duration:{RESET} {duration:.3f} sec'
+    #)
 
     # Prepare data for saving
     data = {
