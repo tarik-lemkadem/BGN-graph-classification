@@ -152,7 +152,7 @@ if __name__ == '__main__':
             k=exp_config.get('k', 1),
             alpha=exp_config.get('alpha', None),
             residual=exp_config.get('residual', None),
-            num_layers=exp_config.get('num_layers', 2),
+            num_layers=exp_config.get('num_layers', 3),
             forward_sampling=exp_config.get('forward_sampling', 'gumbel_softmax'),
             backward_sampling=exp_config.get('backward_sampling', 'sigmoid')
         )

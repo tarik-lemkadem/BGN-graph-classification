@@ -277,7 +277,7 @@ def gumbel_softmax_sample(probs: torch.Tensor,
     return samples
 
 
-class RBMContrastiveDivergenceLayer(nn.Module):
+class RBMContrastiveDivergenceLayer1(nn.Module):
     """
     RBM layer that replaces GCN convolution with Contrastive Divergence
     """
@@ -412,6 +412,256 @@ class RBMContrastiveDivergenceLayer(nn.Module):
         nn.init.zeros_(self.hidden_bias)
         nn.init.ones_(self.neighbor_weight)
 
+
+class RBMContrastiveDivergenceLayer(nn.Module):
+    """
+    Improved RBM layer optimized for ogbn-arxiv dataset
+    """
+
+    def __init__(self, in_features, out_features, k_steps=1, dropout=0.5, alpha=0.1, residual=0.5,
+                 forward_sampling='gumbel_softmax', backward_sampling='sigmoid',
+                 method=SamplingMethod.BERNOULLI, use_batch_norm=True, temperature=0.5):
+
+        super(RBMContrastiveDivergenceLayer, self).__init__()
+
+        self.in_features = in_features
+        self.out_features = out_features
+        self.k_steps = k_steps  # Reduced from 5 to 1
+        self.dropout = dropout
+        self.alpha = alpha
+        self.residual = residual
+        self.temperature = temperature
+
+        self.forward_sampling = select_sampling_method(forward_sampling)
+        self.backward_sampling = select_sampling_method(backward_sampling)
+
+        # RBM parameters with better initialization
+        self.W = nn.Parameter(torch.randn(in_features, out_features) * 0.01)
+        self.visible_bias = nn.Parameter(torch.zeros(in_features))
+        self.hidden_bias = nn.Parameter(torch.zeros(out_features))
+
+        # Neighborhood aggregation weight (learnable)
+        self.neighbor_weight = nn.Parameter(torch.tensor([1.0]))
+
+        # Batch normalization for stability
+        self.use_batch_norm = use_batch_norm
+        if use_batch_norm:
+            self.bn = nn.BatchNorm1d(out_features)
+
+        # Dropout
+        if dropout > 0.001:
+            self.dropout_layer = nn.Dropout(dropout)
+
+        # Layer normalization on input (helps with deep networks)
+        self.input_norm = nn.LayerNorm(in_features)
+
+    def aggregate_neighbors(self, x, edge_index):
+        """
+        Symmetric normalization aggregation (similar to GCN)
+        """
+        row, col = edge_index
+        num_nodes = x.size(0)
+
+        # Compute degree
+        degree = torch.zeros(num_nodes, device=x.device, dtype=torch.float)
+        degree.scatter_add_(0, row, torch.ones(row.size(0), device=x.device))
+        degree = degree.clamp(min=1)
+
+        # Symmetric normalization: D^(-0.5) A D^(-0.5)
+        deg_inv_sqrt = degree.pow(-0.5)
+
+        # Normalize edges
+        norm = deg_inv_sqrt[row] * deg_inv_sqrt[col]
+
+        # Message passing
+        out = torch.zeros_like(x)
+        out.index_add_(0, row, x[col] * norm.unsqueeze(-1))
+
+        # Add self-loops with proper weighting
+        out = out + self.alpha * x
+
+        return out
+
+    def rbm_forward_pass(self, visible):
+        """Forward pass through RBM with temperature control"""
+        hidden_activation = self.hidden_bias + torch.matmul(visible, self.W)
+        hidden_prob = sampler.sample(
+            hidden_activation,
+            self.forward_sampling,
+            temperature=self.temperature,
+            force_clamp=True
+        )
+        return hidden_prob, hidden_activation
+
+    def rbm_backward_pass(self, hidden):
+        """Backward pass through RBM"""
+        visible_activation = self.visible_bias + torch.matmul(hidden, self.W.t())
+        visible_prob = sampler.sample(
+            visible_activation,
+            self.backward_sampling,
+            temperature=self.temperature,
+            force_clamp=True
+        )
+        return visible_prob, visible_activation
+
+    def contrastive_divergence(self, visible):
+        """Perform k-step contrastive divergence (k=1 is standard CD-1)"""
+        # Positive phase
+        pos_hidden_prob, _ = self.rbm_forward_pass(visible)
+
+        # Negative phase (k-step Gibbs sampling)
+        neg_visible = visible.clone().detach()  # Detach to prevent gradient flow
+
+        for _ in range(self.k_steps):
+            neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
+            neg_hidden_sample = sampler.sample(
+                neg_hidden_prob,
+                self.forward_sampling,
+                temperature=self.temperature,
+                force_clamp=True,
+                hard=True
+            )
+            neg_visible_prob, _ = self.rbm_backward_pass(neg_hidden_sample)
+            neg_visible = sampler.sample(
+                neg_visible_prob,
+                self.backward_sampling,
+                temperature=self.temperature,
+                force_clamp=True,
+                hard=True
+            )
+
+        neg_hidden_prob, _ = self.rbm_forward_pass(neg_visible)
+
+        return pos_hidden_prob, neg_hidden_prob, neg_visible
+
+    def forward(self, x, edge_index):
+        """Forward pass with neighbor aggregation and RBM transformation"""
+        # Input normalization
+        x = self.input_norm(x)
+
+        # Apply dropout to input
+        if hasattr(self, 'dropout_layer') and self.training:
+            x = self.dropout_layer(x)
+
+        # Aggregate neighbor information
+        aggregated_x = self.aggregate_neighbors(x, edge_index)
+
+        # Combine original and aggregated features
+        combined_input = self.residual * x + (1 - self.residual) * self.neighbor_weight * aggregated_x
+
+        # Apply RBM transformation
+        if self.training:
+            # During training, use contrastive divergence
+            pos_hidden, neg_hidden, neg_visible = self.contrastive_divergence(combined_input)
+            output = pos_hidden
+        else:
+            # During inference, just use forward pass
+            output, _ = self.rbm_forward_pass(combined_input)
+
+        # Apply batch normalization
+        if self.use_batch_norm:
+            output = self.bn(output)
+
+        return output
+
+    def compute_cd_loss(self, visible):
+        """
+        Compute contrastive divergence loss for RBM training
+        Can be added to main loss during training
+        """
+        pos_hidden_prob, neg_hidden_prob, neg_visible = self.contrastive_divergence(visible)
+
+        # Reconstruction loss
+        recon_loss = F.mse_loss(neg_visible, visible)
+
+        # Free energy difference
+        pos_free_energy = -torch.sum(torch.log(1 + torch.exp(
+            self.hidden_bias + torch.matmul(visible, self.W)
+        )), dim=1) - torch.matmul(visible, self.visible_bias)
+
+        neg_free_energy = -torch.sum(torch.log(1 + torch.exp(
+            self.hidden_bias + torch.matmul(neg_visible, self.W)
+        )), dim=1) - torch.matmul(neg_visible, self.visible_bias)
+
+        cd_loss = torch.mean(pos_free_energy - neg_free_energy)
+
+        return cd_loss + 0.1 * recon_loss
+
+    def reset_parameters(self):
+        """Improved parameter initialization"""
+        # Glorot/Xavier initialization scaled for RBMs
+        nn.init.xavier_uniform_(self.W, gain=0.5)
+        nn.init.zeros_(self.visible_bias)
+        nn.init.zeros_(self.hidden_bias)
+        nn.init.constant_(self.neighbor_weight, 1.0)
+
+        if self.use_batch_norm:
+            self.bn.reset_parameters()
+
+        self.input_norm.reset_parameters()
+
+
+# Example usage for ogbn-arxiv:
+class RBM_GNN(nn.Module):
+    def __init__(self, in_channels, hidden_channels, out_channels, num_layers=3, dropout=0.5):
+        super().__init__()
+
+        self.layers = nn.ModuleList()
+
+        # First layer
+        self.layers.append(
+            RBMContrastiveDivergenceLayer(
+                in_channels, hidden_channels,
+                k_steps=1,  # CD-1 is usually sufficient
+                dropout=dropout,
+                alpha=0.1,  # Small self-loop weight
+                residual=0.5,  # Balanced residual
+                temperature=0.5,  # Lower temperature for sharper distributions
+                use_batch_norm=True
+            )
+        )
+
+        # Hidden layers
+        for _ in range(num_layers - 2):
+            self.layers.append(
+                RBMContrastiveDivergenceLayer(
+                    hidden_channels, hidden_channels,
+                    k_steps=1,
+                    dropout=dropout,
+                    alpha=0.1,
+                    residual=0.5,
+                    temperature=0.5,
+                    use_batch_norm=True
+                )
+            )
+
+        # Output layer
+        self.layers.append(
+            RBMContrastiveDivergenceLayer(
+                hidden_channels, out_channels,
+                k_steps=1,
+                dropout=0.0,  # No dropout on output
+                alpha=0.1,
+                residual=0.5,
+                temperature=0.5,
+                use_batch_norm=False  # No BN on output
+            )
+        )
+
+        self.relu = nn.ReLU()
+
+    def forward(self, x, edge_index):
+        for i, layer in enumerate(self.layers[:-1]):
+            x = layer(x, edge_index)
+            x = self.relu(x)
+
+        # Output layer (no activation)
+        x = self.layers[-1](x, edge_index)
+        return x
+
+    def reset_parameters(self):
+        for layer in self.layers:
+            layer.reset_parameters()
 
 class OptimizedRBMAttentionLayer(nn.Module):
     """
@@ -820,9 +1070,12 @@ class RBMConvNet(torch.nn.Module):
 
         # First layer
         self.layers.append(RBMContrastiveDivergenceLayer(
-            dataset.num_features, hidden_dim, k_steps=k_steps, dropout=dropout,
-            alpha=alpha, residual=residual, forward_sampling=forward_sampling,
-            backward_sampling=backward_sampling, method=method
+            dataset.num_features, hidden_dim,  k_steps=1,
+                    dropout=dropout,
+                    alpha=0.1,
+                    residual=0.5,
+                    temperature=0.5,
+                    use_batch_norm=True
         ))
 
         # Additional hidden layers if specified
@@ -835,9 +1088,12 @@ class RBMConvNet(torch.nn.Module):
 
         # Output layer
         self.layers.append(RBMContrastiveDivergenceLayer(
-            hidden_dim, dataset.num_classes, k_steps=k_steps, dropout=0.0,
-            alpha=alpha, residual=residual, forward_sampling=forward_sampling,
-            backward_sampling=backward_sampling, method=method
+            hidden_dim, dataset.num_classes,  k_steps=1,
+                dropout=0.0,  # No dropout on output
+                alpha=0.1,
+                residual=0.5,
+                temperature=0.5,
+                use_batch_norm=False  # No BN
         ))
 
         # Batch normalization layers
@@ -1994,6 +2250,7 @@ def get_model(model_name, dataset, k, alpha=0.5, residual=0.5,
                           forward_sampling=forward_sampling,
                           backward_sampling=backward_sampling,
                           **kwargs)
+
     elif model_name == 'HybridRBMNet':
         return HybridRBMNet(dataset, k_steps=k, **kwargs)
     elif model_name == 'GCNNet':

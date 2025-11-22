@@ -869,7 +869,16 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
 
         # Ensure 1D
     data.y = data.y.long().view(-1)
-    classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
+    # Handle both 1D and 2D masks automatically
+    if train_mask.dim() == 1:
+        # Simple 1D mask [N]
+        classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
+    else:
+        # 2D mask [N, num_splits] - use first split or loop through all
+        split_idx = 0  # Choose which split to use
+        mask_1d = train_mask[:, split_idx]
+        classification_loss = F.nll_loss(out[mask_1d], data.y[mask_1d])
+    #classification_loss = F.nll_loss(out[train_mask], data.y[train_mask])
 
     # Combined loss: classification + weighted RBM reconstruction loss
     total_loss = (1 - lambda_rbm) * classification_loss + lambda_rbm * rbm_loss
@@ -890,9 +899,6 @@ def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lamb
     }
 
 
-
-
-
 def evaluate(model, data, mask):
     model.eval()
     with torch.no_grad():
@@ -901,6 +907,11 @@ def evaluate(model, data, mask):
 
         results = {}
         for key, node_mask in mask.items():
+            # Handle both 1D and 2D masks
+            if node_mask.dim() > 1:
+                # 2D mask [N, num_splits] - use first split
+                node_mask = node_mask[:, 0]
+
             pred = logits[node_mask].max(1)[1]
             acc = pred.eq(data.y[node_mask]).float().mean().item()
 
@@ -917,7 +928,6 @@ def evaluate(model, data, mask):
             results[f'{key.replace("_mask", "")}_f1'] = f1
 
     return results
-
 
 import pandas as pd
 import os

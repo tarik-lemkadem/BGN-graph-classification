@@ -3,7 +3,7 @@ import numpy as np
 
 import torch
 import torch_geometric.transforms as T
-from torch_geometric.transforms import RandomNodeSplit, ToSparseTensor
+from torch_geometric.transforms import RandomNodeSplit, ToSparseTensor, NormalizeFeatures, Compose
 from torch_geometric.datasets import Planetoid, Amazon, Coauthor, Reddit, WikiCS, PPI, WebKB, Actor
 
 from ogb.nodeproppred import PygNodePropPredDataset
@@ -126,35 +126,36 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
             data.train_mask = data.train_mask[:, 0].bool()
             dataset.data = data
 
-    # WebKB datasets: Cornell, Texas, Wisconsin
-    elif name_lower in ['cornell', 'texas', 'wisconsin']:
-        dataset = WebKB(full_path, name=name_lower.capitalize(), transform=final_transform)
 
-        # Add train/val/test masks (WebKB has none)
+
+
+    elif name_lower in ['texas', 'wisconsin', 'cornell']:
+
+        dataset = WebKB(root=full_path, name=name.capitalize(), transform=NormalizeFeatures())
+
         data = dataset[0]
-        transform_split = RandomNodeSplit(
-            split='train_rest',
-            num_val=0.1,
-            num_test=0.8  # WebKB small -> keep more for testing
-        )
-        data = transform_split(data)
-        dataset.data = data
+        # Keep masks as 1D [N] - no unsqueeze needed
 
-    # Actor dataset
-    elif name_lower in ['actor']:
-        dataset = Actor(full_path, transform=final_transform)
+        for split in ['train', 'val', 'test']:
 
-        # Add train/val/test masks (Actor has none)
+            mask = getattr(data, f'{split}_mask')
+
+            if mask.dim() > 1:
+                mask = mask[:, 0]  # Take first split if multi-split
+
+            setattr(data, f'{split}_mask', mask.bool())  # Keep as [N]
+
+        return dataset
+
+
+    elif name_lower == 'actor':
+        dataset = Actor(root=full_path, transform=NormalizeFeatures())
         data = dataset[0]
-        transform_split = RandomNodeSplit(
-            split='train_rest',
-            num_val=0.1,
-            num_test=0.8
-        )
-        data = transform_split(data)
-        dataset.data = data
-
-
+        # Actor has SINGLE fixed split → convert to [N, 1]
+        for split in ['train', 'val', 'test']:
+            mask = getattr(data, f'{split}_mask')
+            setattr(data, f'{split}_mask', mask.unsqueeze(1).bool())  # [N] → [N, 1]
+        return dataset
     # PPI dataset
     elif name_lower == 'ppi':
         # PPI is a graph-level dataset, return the split datasets directly
@@ -183,9 +184,117 @@ def get_dataset(name, root_dir='../data', normalize_features=True, transform=Non
         print(f"{'=' * 50}\n")
         return dataset
 
-    # OGB Node Property Prediction datasets
-    # OGB Node Property Prediction datasets (robust, persistent edge_index)
+    # OGB Node Property Prediction datasets+
+
     elif name_lower.startswith('ogbn-'):
+        import os
+        import shutil
+
+        # Patch torch.load temporarily to avoid weights_only=True errors
+        original_torch_load = torch.load
+
+        def patched_torch_load(*args, **kwargs):
+            kwargs['weights_only'] = False
+            return original_torch_load(*args, **kwargs)
+
+        torch.load = patched_torch_load
+
+        # Allow DataEdgeAttr in pickle (OGB edge attributes)
+        try:
+            from torch_geometric.data.data import DataEdgeAttr
+            torch.serialization.add_safe_globals([DataEdgeAttr])
+        except Exception as e:
+            print("Warning: DataEdgeAttr not registered:", e)
+
+        # Load dataset WITHOUT transforms (we'll handle edge_index manually)
+        try:
+            dataset = PygNodePropPredDataset(name=name_lower, root=full_path, transform=None)
+        except Exception as e:
+            # Handle corrupted downloads
+            if "BadZipFile" in str(e) or "not a zip file" in str(e):
+                print("\n" + "=" * 60)
+                print("ERROR: Corrupted OGB dataset download!")
+                print("=" * 60)
+                print(f"Delete directory: {full_path}")
+                print("=" * 60 + "\n")
+
+                if os.path.exists(full_path):
+                    try:
+                        shutil.rmtree(full_path)
+                        print(f"Deleted corrupted directory: {full_path}")
+                    except Exception as cleanup_error:
+                        print(f"Failed to delete directory: {cleanup_error}")
+                raise
+            else:
+                print(f"Error loading {name_lower}: {e}")
+                raise
+        finally:
+            # Always restore torch.load
+            torch.load = original_torch_load
+
+        # Extract data and split indices
+        data = dataset[0]
+        split_idx = dataset.get_idx_split()
+
+        # Convert adj_t to edge_index if needed
+        if getattr(data, 'edge_index', None) is None:
+            if getattr(data, 'adj_t', None) is None:
+                raise ValueError("No graph structure: missing both edge_index and adj_t")
+
+            print("Converting adj_t to edge_index...")
+            coo = data.adj_t.to_torch_sparse_coo_tensor().coalesce()
+            data.edge_index = coo.indices()
+            # Remove self-loops
+            mask = data.edge_index[0] != data.edge_index[1]
+            data.edge_index = data.edge_index[:, mask]
+            # Clear adj_t to save memory
+            data.adj_t = None
+            print(f"edge_index shape: {data.edge_index.shape}")
+
+        # Remove dense edge_attr to save RAM if present
+        if getattr(data, 'edge_attr', None) is not None:
+            print(f"Removing edge_attr: {data.edge_attr.shape}")
+            data.edge_attr = None
+
+        # Normalize features
+        if hasattr(data, 'x') and data.x is not None:
+            row_sum = data.x.sum(dim=1, keepdim=True)
+            row_sum[row_sum == 0] = 1  # Avoid division by zero
+            data.x = data.x / row_sum
+
+        # Flatten labels
+        data.y = data.y.reshape(-1).contiguous()
+
+        # Build train/val/test masks as 1D tensors
+        train_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+        val_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+        test_mask = torch.zeros(data.num_nodes, dtype=torch.bool)
+
+        train_mask[split_idx["train"]] = True
+        val_mask[split_idx["valid"]] = True
+        test_mask[split_idx["test"]] = True
+
+        data.train_mask = train_mask
+        data.val_mask = val_mask
+        data.test_mask = test_mask
+
+        # Update dataset.data to persist changes
+        dataset.data = data
+        dataset.transform = None
+
+        # Print stats
+        num_edges = data.edge_index.shape[1] // 2  # undirected graph
+        print(f"\nDataset: {name_lower}")
+        print(f"Nodes: {data.num_nodes:,}, Edges: {num_edges:,}")
+        print(f"Features: {data.x.shape[1] if hasattr(data, 'x') else 0}")
+        print(f"Classes: {data.y.max().item() + 1}")
+        print(f"Train: {train_mask.sum().item():,}, Val: {val_mask.sum().item():,}, Test: {test_mask.sum().item():,}")
+        print(f"RAM used: {__import__('psutil').Process().memory_info().rss / 1e9:.2f} GB")
+
+        return dataset
+
+
+    elif name_lower.startswith('ogbn1-'):
         import os
         import shutil
 

@@ -3,10 +3,10 @@
   "split": "public",
   "model": "RBMConvNet",
   "runs": 1,
-  "epochs": 200,
+  "epochs": 500,
   "optimizer": "Adam",
   "forward_sampling": [
-    "sigmoid"
+    "gumbel_softmax"
   ],
   "backward_sampling": "sigmoid",
   "logger": "best_practices",
