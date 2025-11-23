@@ -1,0 +1,5 @@
+{
+  "heterophilous": ["cornell", "texas", "wisconsin", "actor"],
+  "citation": ["cora", "citeseer", "pubmed"],
+  "ogb": ["ogbn-arxiv"]
+}

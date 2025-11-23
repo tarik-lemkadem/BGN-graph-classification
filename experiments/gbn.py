@@ -181,7 +181,7 @@ if __name__ == '__main__':
             'forward_sampling': exp_config.get('forward_sampling', 'gumbel_softmax'),
             'backward_sampling': exp_config.get('backward_sampling', 'sigmoid'),
             'num_layers': exp_config.get('num_layers', 2),
-            'lambda_rbm': exp_config.get('lambda_rbm', 0.1),
+            'lambda_rbm': exp_config.get('lambda_rbm', 0.0),
             'loss_type': exp_config.get('loss_type', 'cd'),
             'md_file': exp_config.get('md_file', 'benchmark_results.md'),
             'csv_file': exp_config.get('csv_file', 'benchmark_results.csv')
@@ -198,7 +198,7 @@ if __name__ == '__main__':
             'lr': exp_config.get('lr', 0.01),
             'loss': exp_config.get('loss', 'cross_entropy'),
             'loss_type': exp_config.get('loss_type', 'cd'),
-            'lambda_rbm': exp_config.get('lambda_rbm', 0.1),
+            'lambda_rbm': exp_config.get('lambda_rbm', 0.0),
             'weight_decay': exp_config.get('weight_decay', 0.0005),
             'early_stopping': exp_config.get('early_stopping', 0),
             'logger': generate_logger(exp_config),

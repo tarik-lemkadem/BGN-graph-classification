@@ -1,0 +1,43 @@
+{
+  "dataset": "cora",
+  "split": "random",
+  "model": [
+    "RBMConvNet"
+  ],
+  "runs": 5,
+  "epochs": 500,
+  "optimizer": "Adam",
+  "forward_sampling": "gumbel_softmax",
+  "backward_sampling": "sigmoid",
+  "logger": "cora_benchmark",
+  "lr":  [
+    0.01,
+    0.005,
+    0.001,
+    0.0005
+  ],
+  "k": [
+    1,
+    3,
+    5,
+    7,
+    10,
+    50,
+    100
+  ],
+  "residual": [
+    0,
+    0.2,
+    0.35,
+    0.5,
+    0.75,
+    1
+  ],
+  "num_layers": [
+    2,
+    3,
+    4
+  ],
+  "md_file": "results/benchmark_results.md",
+  "csv_file": "results/benchmark_results.csv"
+}

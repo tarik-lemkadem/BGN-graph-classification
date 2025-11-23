@@ -845,7 +845,7 @@ def visualize_class_distribution_backup(
     return report_df, clustering_results
 
 
-def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lambda_rbm=0.5,
+def train(model, optimizer, data, train_mask, preconditioner=None, lam=0.5, lambda_rbm=0.0,
           rbm_loss_type="cd"):
     model.train()
     optimizer.zero_grad()
