@@ -1,0 +1,36 @@
+{
+  "_comment": "BGN config for ogbg-molhiv — v2 with virtual node + tuned hparams",
+  "_metric": "ROC-AUC (higher is better, OGB scaffold split)",
+  "_run": "cd graph_classification && python ogb_train.py --config configs/ogbg_molhiv.json",
+  "_changes_from_v1": [
+    "VirtualNodeTransform added to dataset (biggest single improvement)",
+    "forward_sampling changed to sigmoid (more stable than gumbel_softmax)",
+    "patience increased 50 → 100 (model was stopping at epoch 73)",
+    "dropout reduced 0.5 → 0.3 (scaffold split needs less regularisation)",
+    "weight_decay 0 → 1e-5 (small L2 helps generalisation)",
+    "epochs increased 300 → 400"
+  ],
+
+  "hidden_dim": 256,
+  "num_layers": 3,
+  "readout": "mean+max",
+  "dropout": 0.3,
+  "k_steps": 3,
+  "alpha": 0.1,
+  "residual": 0.5,
+  "forward_sampling": "sigmoid",
+  "backward_sampling": "sigmoid",
+  "use_jk": true,
+
+  "epochs": 400,
+  "batch_size": 64,
+  "lr": 0.001,
+  "weight_decay": 1e-5,
+  "patience": 100,
+  "use_cosine_lr": true,
+  "seed": 42,
+  "num_runs": 10,
+
+  "results_dir": "results/ogb",
+  "verbose": true
+}

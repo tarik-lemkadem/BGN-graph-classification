@@ -1,0 +1,32 @@
+{
+  "_comment": "BGN config for PCQM4Mv2 — regression, MAE metric, lower is better",
+  "_metric": "Val MAE (lower is better). Test-dev labels are HIDDEN — submit to leaderboard.",
+  "_run": "cd graph_classification && python pcqm4m_train.py --config configs/pcqm4mv2.json",
+  "_smoke_test": "cd graph_classification && python pcqm4m_train.py --epochs 1 --num_runs 1 --batch_size 256",
+  "_scale_note": "3.74M training graphs. ~14,600 batches/epoch at batch_size=256. ~15-30 min/epoch on GPU.",
+  "_lr_schedule": "StepLR: decay LR by gamma every lr_decay_step epochs (standard for PCQM4Mv2)",
+
+  "hidden_dim": 256,
+  "num_layers": 5,
+  "readout": "mean+max",
+  "dropout": 0.0,
+  "k_steps": 1,
+  "alpha": 0.1,
+  "residual": 0.5,
+  "forward_sampling": "sigmoid",
+  "backward_sampling": "sigmoid",
+  "use_jk": true,
+
+  "epochs": 100,
+  "batch_size": 256,
+  "lr": 0.001,
+  "weight_decay": 0.0,
+  "patience": 20,
+  "lr_decay_step": 30,
+  "lr_decay_gamma": 0.25,
+  "seed": 42,
+  "num_runs": 1,
+
+  "results_dir": "results/pcqm4m",
+  "verbose": true
+}

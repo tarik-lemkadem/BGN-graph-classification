@@ -1,0 +1,30 @@
+{
+  "dataset": "PCQM4Mv2",
+  "metric": "mae",
+  "note": "lower is better",
+  "num_runs": 1,
+  "val_maes": [
+    0.1378997266292572
+  ],
+  "mean_val": 0.1378997266292572,
+  "std_val": 0.0,
+  "config": {
+    "hidden_dim": 256,
+    "num_layers": 5,
+    "k_steps": 1,
+    "alpha": 0.1,
+    "residual": 0.5,
+    "dropout": 0.0,
+    "readout": "mean+max",
+    "use_jk": true,
+    "forward_sampling": "sigmoid",
+    "epochs": 100,
+    "batch_size": 256,
+    "lr": 0.001,
+    "weight_decay": 0.0,
+    "lr_decay_step": 30,
+    "lr_decay_gamma": 0.25,
+    "patience": 20,
+    "seed": 42
+  }
+}

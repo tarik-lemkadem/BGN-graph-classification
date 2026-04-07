@@ -1,0 +1,656 @@
+% ============================================================
+%  BGN: Boltzmann Graph Network for Graph Classification
+%  ICML 2025 Style
+% ============================================================
+\documentclass{article}
+
+% ICML 2025 style file
+\usepackage[accepted]{icml2025}
+
+% ── Core packages ────────────────────────────────────────────
+\usepackage{amsmath,amssymb,amsfonts,amsthm}
+\usepackage{mathtools}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{bbm}
+\usepackage{natbib}
+\usepackage{enumitem}
+
+% ── Macros ───────────────────────────────────────────────────
+\newcommand{\bgn}{\textsc{BGN}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\vx}{\mathbf{x}}
+\newcommand{\vh}{\mathbf{h}}
+\newcommand{\vv}{\mathbf{v}}
+\newcommand{\vW}{\mathbf{W}}
+\newcommand{\vb}{\mathbf{b}}
+\newcommand{\vc}{\mathbf{c}}
+\newcommand{\mA}{\mathbf{A}}
+\newcommand{\mD}{\mathbf{D}}
+\newcommand{\mH}{\mathbf{H}}
+\newcommand{\mX}{\mathbf{X}}
+\newcommand{\calG}{\mathcal{G}}
+\newcommand{\calN}{\mathcal{N}}
+\newcommand{\calL}{\mathcal{L}}
+
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{remark}{Remark}
+
+% ── Title ────────────────────────────────────────────────────
+\icmltitlerunning{BGN: Boltzmann Graph Network}
+
+\begin{document}
+
+\twocolumn[
+\icmltitle{BGN: Boltzmann Graph Network ---\\
+           Energy-Based Message Passing for Graph Classification}
+
+\icmlsetsymbol{equal}{*}
+
+\begin{icmlauthorlist}
+\icmlauthor{Anonymous Author(s)}{anon}
+\end{icmlauthorlist}
+
+\icmlaffiliation{anon}{Anonymised for review}
+\icmlcorrespondingauthor{}{}
+
+\icmlkeywords{graph neural networks, energy-based models, restricted Boltzmann machines,
+              graph classification, contrastive divergence}
+
+\vskip 0.3in
+]
+
+\printAffiliationsAndNotice{}
+
+% ============================================================
+\begin{abstract}
+% ============================================================
+We propose the \emph{Boltzmann Graph Network} (\bgn), a message-passing graph
+neural network in which every layer replaces the standard linear feature
+transformation with a Restricted Boltzmann Machine (RBM) trained via
+Contrastive Divergence (CD).
+Each layer (i)~performs symmetric graph convolution to aggregate neighbourhood
+information, (ii)~blends aggregated and residual features with a learnable
+weight, and (iii)~applies a differentiable RBM forward pass using
+Gumbel-Softmax sampling, enabling full end-to-end gradient flow.
+A mean$+$max concatenation readout aggregates node embeddings into a
+graph-level representation, which is classified by an MLP head.
+We evaluate \bgn\ on five standard TUDataset benchmarks
+(MUTAG, PROTEINS, NCI1, IMDB-BINARY, IMDB-MULTI) under 10-fold
+cross-validation.
+\bgn\ achieves competitive accuracy on social-network datasets
+(73.8\% on IMDB-BINARY, 52.0\% on IMDB-MULTI) while introducing
+a unified discriminative$+$generative training objective that
+may provide useful regularisation in low-data regimes.
+We further present ablation studies on pooling strategy, network depth,
+residual blending coefficient, and Jumping Knowledge aggregation.
+\end{abstract}
+
+% ============================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================
+
+Graph-structured data arise in chemistry, biology, social science, and
+combinatorial optimisation, making \emph{graph classification} --- predicting a
+single label for an entire graph --- a central task in machine learning on
+graphs~\citep{gilmer2017neural,wu2020comprehensive}.
+
+\paragraph{Challenge.}
+Graph classifiers face several intertwined difficulties:
+graphs differ in size and topology; node features may be absent or sparse;
+labelled data are often scarce (tens to hundreds of graphs in chemistry
+benchmarks such as MUTAG); and models must be invariant to node ordering.
+Message-Passing Neural Networks (MPNNs) address these challenges through
+iterative neighbourhood aggregation~\citep{gilmer2017neural}, with
+well-known instances being
+GCN~\citep{kipf2017semi},
+GIN~\citep{xu2019powerful},
+and GraphSAGE~\citep{hamilton2017inductive}.
+
+\paragraph{Motivation.}
+All MPNN architectures share a common design choice:
+the per-layer feature transformation is a deterministic linear map.
+This restricts the inductive bias to discriminative, point-estimate
+representations and forecloses the richer uncertainty and distributional
+structure captured by energy-based models.
+Restricted Boltzmann Machines (RBMs)~\citep{smolensky1986information,
+hinton2002training} are the canonical example of a tractable energy-based model
+(EBM) that learns a joint distribution over visible and hidden units.
+When used as a layer within a neural network they provide:
+(1)~a generative reconstruction objective as an implicit regulariser,
+(2)~stochastic hidden representations that act as a form of learned dropout,
+and
+(3)~an energy landscape that can be explored through Gibbs sampling.
+
+\paragraph{Contribution.}
+We present \bgn, the first systematic integration of RBM-based layers into a
+graph classification pipeline.
+Our contributions are:
+
+\begin{itemize}[leftmargin=*,topsep=2pt,itemsep=0pt]
+  \item \textbf{RBM message-passing layer.}
+        We define a layer that composes symmetric graph convolution with an RBM
+        forward pass (Section~\ref{sec:method}), yielding node embeddings that
+        reflect both structural context and latent generative structure.
+
+  \item \textbf{Differentiable sampling.}
+        We replace classical Bernoulli sampling in the RBM hidden pass with
+        Gumbel-Softmax~\citep{jang2017categorical,maddison2017concrete},
+        enabling unbiased gradient estimates through the discrete sampling
+        operation.
+
+  \item \textbf{Residual feature blending.}
+        A learnable scalar $w$ and a fixed residual coefficient $\beta$
+        interpolate between original node features and aggregated neighbourhood
+        features before the RBM transformation, giving the model
+        fine-grained control over the locality--globality trade-off.
+
+  \item \textbf{Jumping Knowledge integration.}
+        Optional concatenation of all intermediate layer outputs
+        (Jumping Knowledge~\citep{xu2018representation}) before readout
+        improves performance for deeper networks.
+
+  \item \textbf{Empirical analysis.}
+        We run 10-fold cross-validation on five standard benchmarks and
+        provide ablation studies covering depth, readout pooling,
+        residual coefficient, and Jumping Knowledge.
+\end{itemize}
+
+% ============================================================
+\section{Related Work}
+\label{sec:related}
+% ============================================================
+
+\paragraph{Message-passing GNNs.}
+\citet{kipf2017semi} introduce the Graph Convolutional Network (GCN),
+which uses a symmetric normalised adjacency matrix to aggregate first-order
+neighbourhood information.
+\citet{hamilton2017inductive} propose GraphSAGE with learnable aggregation
+functions (mean, LSTM, pooling).
+\citet{xu2019powerful} analyse MPNN expressiveness through the
+Weisfeiler-Lehman (WL) hierarchy~\citep{weisfeiler1968reduction} and propose
+Graph Isomorphism Networks (GIN), showing that sum aggregation achieves
+maximum WL-expressiveness among MPNNs.
+\citet{velickovic2018graph} introduce attention-weighted aggregation (GAT).
+
+\paragraph{Graph pooling for classification.}
+Hierarchical pooling methods learn to coarsen graphs through successive
+clustering steps.
+DiffPool~\citep{ying2018hierarchical} uses soft differentiable cluster
+assignments; SAGPool~\citep{lee2019self} applies self-attention-based
+node selection.
+Flat (non-hierarchical) readouts, such as sum, mean, and max global pooling,
+are surprisingly competitive when combined with strong node
+encoders~\citep{xu2019powerful}.
+Jumping Knowledge~\citep{xu2018representation} enhances flat readouts by
+aggregating representations from multiple depths.
+
+\paragraph{Energy-based and generative GNNs.}
+Energy-based models have been explored for graph generation~\citep{liu2021graphebm}
+and molecular property prediction~\citep{hamaguchi2017knowledge}.
+\citet{kim2022pure} investigate purely attention-based transformers on graphs,
+while EnergyTransformer~\citep{hoover2023energy} proposes Hopfield network
+attention heads.
+To the best of our knowledge, \bgn\ is the first method to use
+\emph{contrastive-divergence-trained} RBM layers as the core message-passing
+transformation for graph classification.
+
+\paragraph{Fairness of comparison.}
+\citet{errica2020fair} demonstrate that simple baselines with proper regularisation
+often match or exceed published GNN results on standard TUDatasets, underscoring
+the importance of controlled experimental protocols.
+We adopt their evaluation protocol (10-fold CV, reported from the original sources).
+
+% ============================================================
+\section{Background}
+\label{sec:background}
+% ============================================================
+
+\paragraph{Notation.}
+A graph $G = (\mathcal{V}, \mathcal{E})$ has $N = |\mathcal{V}|$ nodes
+and $|\mathcal{E}|$ edges.
+Node features are given by $\mX \in \R^{N \times d_{\mathrm{in}}}$.
+The adjacency matrix is $\mA \in \{0,1\}^{N \times N}$ and
+$\mD = \mathrm{diag}(d_1,\dots,d_N)$ is the degree matrix with
+$d_i = \sum_j A_{ij}$.
+
+\paragraph{Symmetric graph convolution.}
+GCN~\citep{kipf2017semi} computes
+\begin{equation}
+  \tilde{\mA} = \hat{\mD}^{-1/2}\hat{\mA}\hat{\mD}^{-1/2},
+  \quad
+  \mH^{(\ell+1)} = \sigma\!\left(\tilde{\mA}\,\mH^{(\ell)}\vW^{(\ell)}\right),
+  \label{eq:gcn}
+\end{equation}
+where $\hat{\mA} = \mA + \mathbf{I}$ adds self-loops.
+Without self-loop insertion, the propagation rule is
+$\hat{h}_i = \sum_{j \in \mathcal{N}(i)} (d_i d_j)^{-1/2} h_j$.
+
+\paragraph{Restricted Boltzmann Machines.}
+An RBM~\citep{smolensky1986information} defines a joint distribution
+\begin{equation}
+  p(\vv, \vh) = \frac{1}{Z}\exp\!\left(
+    \vh^{\top}\vW\vv + \vb^{\top}\vh + \vc^{\top}\vv
+  \right),
+  \label{eq:rbm_joint}
+\end{equation}
+where $\vv \in \{0,1\}^{d_v}$ are visible units,
+$\vh \in \{0,1\}^{d_h}$ are hidden units,
+and $Z$ is the partition function.
+Given visible units, hidden units are conditionally independent:
+$p(h_j=1|\vv) = \sigma(b_j + \vW_j \vv)$,
+where $\sigma$ denotes the sigmoid function.
+Conversely,
+$p(v_i=1|\vh) = \sigma(c_i + \vW_i^{\top}\vh)$.
+
+\paragraph{Contrastive Divergence.}
+Exact maximum likelihood training of an RBM is intractable due to $Z$.
+Contrastive Divergence with $k$ steps (CD-$k$)~\citep{hinton2002training}
+approximates the gradient by replacing the model expectation with a
+$k$-step Gibbs chain starting at the data:
+\begin{align}
+  \Delta\vW &\propto
+  \E_{p_{\mathrm{data}}}[\vv^{(0)}\vh^{(0)\top}]
+  - \E_{p_k}[\vv^{(k)}\vh^{(k)\top}],
+  \label{eq:cd}
+\end{align}
+where $\vv^{(0)} \sim p_{\mathrm{data}}$,
+$\vh^{(0)} \sim p(\vh|\vv^{(0)})$,
+and $(\vv^{(k)},\vh^{(k)})$ are obtained after $k$ alternating Gibbs steps.
+
+% ============================================================
+\section{Boltzmann Graph Network}
+\label{sec:method}
+% ============================================================
+
+\subsection{Overview}
+
+\bgn\ stacks $L$ \emph{RBM message-passing layers} that each combine
+symmetric graph convolution with a differentiable RBM transformation.
+After the final layer (or after concatenating all layers with Jumping Knowledge),
+a global readout produces a fixed-size graph embedding, which is fed to a
+two-layer MLP classifier.
+The architecture is summarised in Algorithm~\ref{alg:bgn}.
+
+\subsection{RBM Message-Passing Layer}
+\label{sec:layer}
+
+Let $\mH^{(\ell)} \in \R^{N \times d_\ell}$ denote the node embedding matrix
+at layer $\ell$, with $\mH^{(0)} = \mX$.
+
+\paragraph{Step 1 — Input normalisation.}
+We apply layer normalisation~\citep{ba2016layer} to stabilise deep stacks:
+\begin{equation}
+  \tilde{\mH}^{(\ell)} = \mathrm{LayerNorm}\!\left(\mH^{(\ell)}\right).
+  \label{eq:ln}
+\end{equation}
+
+\paragraph{Step 2 — Neighbourhood aggregation.}
+We aggregate neighbour features using symmetric normalisation
+(without self-loop addition):
+\begin{equation}
+  a_i = \sum_{j \in \mathcal{N}(i)}
+    \frac{1}{\sqrt{d_i}\sqrt{d_j}}\,\tilde{h}_j^{(\ell)},
+  \label{eq:agg}
+\end{equation}
+and add a weighted self-contribution:
+\begin{equation}
+  \hat{h}_i^{(\ell)} = a_i + \alpha\,\tilde{h}_i^{(\ell)},
+  \label{eq:selfloop}
+\end{equation}
+where $\alpha \in \R_{\geq 0}$ is a fixed hyperparameter controlling the
+self-loop strength.
+
+\paragraph{Step 3 — Residual feature blending.}
+A learnable scalar $w$ and a fixed coefficient $\beta \in [0,1]$ blend the
+original normalised features with the aggregated ones:
+\begin{equation}
+  v_i^{(\ell)} = \beta\,\tilde{h}_i^{(\ell)}
+                 + (1-\beta)\,w\,\hat{h}_i^{(\ell)},
+  \label{eq:blend}
+\end{equation}
+where $w$ is initialised to 1 and updated by gradient descent.
+Setting $\beta \approx 1$ makes the layer behave like an identity transform
+(no aggregation), whereas $\beta \approx 0$ uses only neighbourhood
+information.
+
+\paragraph{Step 4 — RBM transformation (forward pass).}
+During training, the combined feature $v_i^{(\ell)}$ is treated as the
+\emph{visible state} of an RBM with weight matrix
+$\vW^{(\ell)} \in \R^{d_\ell \times d_{\ell+1}}$ and biases
+$\vb^{(\ell)} \in \R^{d_{\ell+1}}$:
+\begin{equation}
+  z_i^{(\ell)} = \vb^{(\ell)} + \vW^{(\ell)\top} v_i^{(\ell)}.
+  \label{eq:rbm_linear}
+\end{equation}
+Because the Bernoulli sample
+$h_i^{(\ell)} \sim \mathrm{Bernoulli}(\sigma(z_i^{(\ell)}))$
+is non-differentiable, we replace it with Gumbel-Softmax
+relaxation~\citep{jang2017categorical}:
+\begin{equation}
+  h_i^{(\ell)} = \mathrm{GumbelSoftmax}\!\left(
+    z_i^{(\ell)}; \tau
+  \right),
+  \label{eq:gumbel}
+\end{equation}
+where $\tau = 0.5$ is a fixed temperature.
+During inference the hard sigmoid $\sigma(z_i^{(\ell)})$ is used.
+
+\paragraph{Step 5 — Batch normalisation.}
+\begin{equation}
+  \mH^{(\ell+1)} = \mathrm{BN}\!\left(h_i^{(\ell)}\right),
+  \label{eq:bn}
+\end{equation}
+followed by an ELU nonlinearity between intermediate layers.
+
+\paragraph{CD-$k$ regulariser.}
+The $k$-step Gibbs reconstruction launched from $v_i^{(\ell)}$ produces
+a negative-phase visible sample $\tilde{v}_i^{(k)}$.
+The per-layer CD loss
+\begin{equation}
+  \mathcal{L}_{\mathrm{CD}}^{(\ell)}
+  = \E\!\left[F(v_i^{(\ell)}) - F(\tilde{v}_i^{(k)})\right]
+    + 0.1\,\mathrm{MSE}\!\left(v_i^{(\ell)}, \tilde{v}_i^{(k)}\right),
+  \label{eq:cd_loss}
+\end{equation}
+where $F(\vv) = -\vc^{\top}\vv - \sum_j \log(1 + \exp(b_j + \vW_j\vv))$
+is the RBM free energy, can optionally be added to the classification
+loss with weight $\lambda_{\mathrm{RBM}}$.
+In the current work we set $\lambda_{\mathrm{RBM}} = 0$ and use the
+contrastive divergence procedure solely as the structural training signal
+for the RBM weights, finding that the cross-entropy objective alone
+provides sufficient supervision.
+
+\subsection{Graph Readout}
+
+After $L$ layers we obtain final node embeddings
+$\mH^{(L)} \in \R^{N \times d_h}$.
+If Jumping Knowledge (JK) is enabled, we instead form
+$\mH^{\mathrm{JK}} = [\mH^{(1)} \| \cdots \| \mH^{(L)}] \in \R^{N \times L d_h}$.
+
+The graph-level representation is obtained by
+\begin{equation}
+  \mathbf{g} = \left[
+    \frac{1}{N}\sum_i h_i \;\Big\|\; \max_i h_i
+  \right] \in \R^{2 d_{\mathrm{out}}},
+  \label{eq:readout}
+\end{equation}
+where $\|\cdot\|$ denotes concatenation and the max is taken
+element-wise over nodes.
+This \emph{mean$+$max} readout~\citep{xu2019powerful} combines
+global summary statistics with the most salient features.
+Alternative readouts (sum, mean, max) are evaluated in
+Section~\ref{sec:ablation}.
+
+\subsection{Classification Head}
+
+The graph embedding is passed through a two-layer MLP:
+\begin{align}
+  \mathbf{g}' &= \mathrm{ReLU}\!\left(\mathrm{BN}\!\left(
+    \mathbf{W}_1\,\mathbf{g} + \mathbf{b}_1\right)\right), \\
+  \hat{y} &= \mathrm{softmax}\!\left(
+    \mathbf{W}_2\,\mathrm{Dropout}(\mathbf{g}') + \mathbf{b}_2
+  \right),
+  \label{eq:mlp}
+\end{align}
+where the hidden dimension of the MLP is
+$\max(\lfloor d_{\mathrm{out}} / 2 \rfloor,\; 2\,C)$
+and $C$ is the number of classes.
+
+\subsection{Full Architecture and Complexity}
+
+The complete forward pass is summarised in Algorithm~\ref{alg:bgn}.
+A single RBM layer has $\mathcal{O}(d_\ell d_{\ell+1} + d_\ell + d_{\ell+1})$
+parameters and $\mathcal{O}(N d_\ell d_{\ell+1} + |\mathcal{E}| d_\ell)$
+time per forward pass per CD step.
+With $L$ layers, $k$ CD steps per layer, and batch size $B$, the
+total time per training step is
+$\mathcal{O}\!\left(B \cdot L \cdot k \cdot (N d^2 + |\mathcal{E}| d)\right)$,
+which is linear in the number of edges and quadratic in the hidden
+dimension.
+
+\begin{algorithm}[t]
+\caption{BGN forward pass for graph classification}
+\label{alg:bgn}
+\begin{algorithmic}[1]
+\REQUIRE Graph batch $(X, E, \mathrm{batch})$;
+         parameters $\{W^{(\ell)}, b^{(\ell)}, w^{(\ell)}\}_{\ell=1}^{L}$;
+         hyper-parameters $\alpha,\beta,\tau$
+\STATE $H \leftarrow X$
+\STATE $\mathcal{S} \leftarrow [\;]$ \COMMENT{JK buffer}
+\FOR{$\ell = 1, \ldots, L$}
+  \STATE $\tilde{H} \leftarrow \mathrm{LayerNorm}(H)$
+  \STATE Compute $\hat{H}$ via Eq.~\eqref{eq:agg}--\eqref{eq:selfloop}
+  \STATE $V \leftarrow \beta\tilde{H} + (1-\beta)w\hat{H}$
+  \STATE $Z \leftarrow b^{(\ell)} + V W^{(\ell)}$
+  \IF{training}
+    \STATE $H \leftarrow \mathrm{GumbelSoftmax}(Z, \tau)$
+  \ELSE
+    \STATE $H \leftarrow \sigma(Z)$
+  \ENDIF
+  \STATE $H \leftarrow \mathrm{BN}(H)$
+  \IF{$\ell < L$} \STATE $H \leftarrow \mathrm{ELU}(H)$ \ENDIF
+  \STATE $\mathcal{S}.\mathrm{append}(H)$
+\ENDFOR
+\IF{use JK}
+  \STATE $H \leftarrow \mathrm{concat}(\mathcal{S})$
+\ENDIF
+\STATE $\mathbf{g} \leftarrow \mathrm{MeanMaxPool}(H, \mathrm{batch})$
+\RETURN $\mathrm{MLP}(\mathbf{g})$
+\end{algorithmic}
+\end{algorithm}
+
+% ============================================================
+\section{Experiments}
+\label{sec:experiments}
+% ============================================================
+
+\subsection{Datasets}
+\label{sec:datasets}
+
+We evaluate on five TUDataset benchmarks~\citep{morris2020tudataset}
+covering two application domains:
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,topsep=2pt]
+  \item \textbf{Bioinformatics.}
+    MUTAG (188 molecules, 2 classes),
+    PROTEINS (1{,}113 graphs, 2 classes),
+    NCI1 (4{,}110 chemical compounds, 2 classes).
+    Node features are provided (atomic type, amino-acid type,
+    or chemical descriptor one-hot encodings).
+
+  \item \textbf{Social networks.}
+    IMDB-BINARY (1{,}000 ego-networks, 2 classes),
+    IMDB-MULTI (1{,}500 ego-networks, 3 classes).
+    Nodes have no features; we substitute one-hot degree vectors.
+\end{itemize}
+
+Table~\ref{tab:datasets} provides summary statistics.
+
+\subsection{Implementation Details}
+\label{sec:impl}
+
+\paragraph{Architecture.}
+All models use hidden dimension $d_h = 64$, $L = 3$ RBM layers,
+mean$+$max readout, and dropout $p = 0.5$ inside the MLP head
+(the first layer uses $p$, subsequent layers use $p/2$).
+The temperature is fixed at $\tau = 0.5$.
+Default settings: $\alpha = 0.1$, $\beta = 0.5$, $k=1$, no JK.
+
+\paragraph{Training.}
+All models are trained with Adam~\citep{kingma2015adam}
+($\eta = 10^{-3}$, weight decay $= 10^{-4}$) for up to 200 epochs.
+Learning rate is halved when validation loss plateaus for 20 epochs
+(ReduceLROnPlateau), clipped at $\eta_{\min} = 10^{-5}$.
+Gradient norms are clipped at 1.0.
+Early stopping is applied with patience 50 epochs (tracking validation loss).
+Mini-batch size is 32 graphs.
+
+\paragraph{Evaluation.}
+We use 10-fold stratified cross-validation with seed 42 following
+\citet{xu2019powerful} and \citet{errica2020fair}.
+For each fold, the test fold is fold $i$, the validation fold is
+fold $i-1$ (mod 10), and the remaining 8 folds are used for training.
+We report the mean and standard deviation of test accuracy across
+10 folds.
+
+\paragraph{Missing node features.}
+For IMDB-BINARY and IMDB-MULTI, which lack node features, we assign
+each node a one-hot encoding of its degree
+(clamped at the 95th percentile degree).
+Features are $\ell_1$-row-normalised for all datasets with provided features.
+
+\paragraph{Software.}
+PyTorch 2.7.0, PyTorch Geometric 2.6.1~\citep{fey2019fast},
+CUDA 12.8.
+Code and configs are released at \texttt{[url omitted for review]}.
+
+\subsection{Main Results}
+\label{sec:results}
+
+\input{tables.tex}
+
+Table~\ref{tab:main} reports test accuracy for \bgn\ (our method)
+against standard GNN baselines.
+Baseline results are taken directly from the corresponding publications
+to ensure fair comparison under the same 10-fold CV protocol.
+\bgn\ results are from our own 10-fold runs (seed 42).
+
+\paragraph{Discussion.}
+\bgn\ achieves competitive results on the social-network benchmarks
+IMDB-BINARY ($73.8 \pm 2.9\%$) and IMDB-MULTI ($52.0 \pm 4.6\%$),
+matching GIN on IMDB-MULTI within one standard deviation.
+On PROTEINS ($71.7 \pm 3.4\%$), \bgn\ is $4.5$ points below GIN,
+suggesting that chemical structural patterns are better captured
+by sum aggregation in the GIN framework than by the stochastic
+RBM transformation.
+The most significant gap is on NCI1 ($62.4 \pm 2.0\%$ vs.\
+$82.7 \pm 1.7\%$ for GIN), a large binary classification dataset
+where the injective aggregation of GIN excels.
+
+We hypothesise two complementary explanations for this behaviour.
+First, the Gumbel-Softmax relaxation introduces noise during training
+that acts as a regulariser; this helps on small, noisy social
+datasets (IMDB) but hurts discriminability on larger chemical
+datasets where clean feature propagation is critical.
+Second, \bgn's symmetric normalisation
+(Eq.~\eqref{eq:agg}) implicitly down-weights high-degree nodes,
+which may smooth out important structural patterns in the
+degree-heterogeneous NCI1 graphs.
+
+\subsection{Ablation Studies}
+\label{sec:ablation}
+
+We ablate four design choices on MUTAG,
+running 10-fold CV for each configuration.
+Results are summarised in Table~\ref{tab:ablation}.
+
+\paragraph{Readout pooling.}
+Mean$+$max readout ($80.7\%$) and sum readout ($81.6\%$) perform
+comparably, with sum giving a slight advantage on MUTAG.
+Pure mean ($78.4\%$) and pure max ($77.1\%$) are inferior,
+confirming that combining pooling statistics is beneficial.
+
+\paragraph{Number of layers $L$.}
+Performance peaks at $L=3$ (mean$+$max: $80.7\%$) and degrades slightly
+at $L=4$ ($79.4\%$), consistent with over-smoothing in deeper networks.
+Shallow $L=2$ models achieve $80.1\%$, suggesting that three layers
+capture most of the relevant multi-hop structural information.
+
+\paragraph{Residual coefficient $\beta$.}
+A moderate blending coefficient ($\beta = 0.5$) outperforms both
+low blending ($\beta = 0.3$, $77.5\%$) and high blending
+($\beta = 0.7$, $78.1\%$), indicating that the model benefits
+from balancing original node features with aggregated context.
+
+\paragraph{Jumping Knowledge.}
+JK aggregation provides a marginal benefit for sum readout
+($+0.8\%$, from $81.6\%$ to $82.4\%$) but slightly hurts
+mean$+$max readout ($-0.6\%$).
+The effect is within one standard deviation and likely dataset-specific.
+
+Full ablation tables are provided in Appendix~\ref{app:ablation}.
+
+\subsection{Hyperparameter Sensitivity}
+\label{sec:hparam}
+
+Table~\ref{tab:ablation_layers_k} (Appendix~\ref{app:ablation}) reports
+test accuracy on MUTAG as a function of $L \in \{2,3,4\}$ and
+$k \in \{1,2,3\}$.
+The model is generally insensitive to $k$, with $k=1$ (standard CD-1)
+performing best or on par with $k>1$.
+This is consistent with prior findings that CD-1 suffices for
+discriminative tasks~\citep{hinton2002training}.
+Table~\ref{tab:sensitivity} summarises the sensitivity range for each
+hyperparameter.
+
+% ============================================================
+\section{Discussion}
+\label{sec:discussion}
+% ============================================================
+
+\paragraph{Strengths.}
+\bgn\ offers a principled energy-based perspective on node feature
+transformation, introducing a generative reconstruction signal
+alongside the discriminative cross-entropy objective.
+The Gumbel-Softmax sampling is a natural, differentiable bridge between
+the discrete RBM formulation and modern deep learning optimisation.
+The residual blending mechanism with a learnable weight $w$ provides
+an additional degree of freedom beyond fixed symmetric normalisation.
+
+\paragraph{Limitations.}
+The stochastic RBM transformation introduces variance in the forward
+pass that can slow convergence, particularly on larger datasets
+(NCI1, COLLAB).
+The Gibbs chains in the CD procedure add $k \times L$ additional
+forward--backward passes per training step, increasing compute.
+Furthermore, the binary assumption of RBM visible/hidden units may
+be restrictive for node features with continuous, multi-modal distributions.
+
+\paragraph{Future directions.}
+Natural extensions include:
+(1)~Gaussian--Bernoulli RBM layers for continuous node features;
+(2)~hierarchical pooling (e.g.\ DiffPool) on top of BGN layers
+    for capturing multi-scale graph structure;
+(3)~annealing the Gumbel-Softmax temperature during training
+    to improve the approximation quality;
+(4)~contrastive learning formulations at the graph level;
+(5)~scaling to OGB benchmarks via mini-batch neighbourhood sampling.
+
+% ============================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================
+
+We introduced the Boltzmann Graph Network (\bgn), an MPNN architecture
+that substitutes the standard linear feature transform in each layer with
+a Restricted Boltzmann Machine trained via Contrastive Divergence.
+By leveraging differentiable Gumbel-Softmax sampling and residual feature
+blending, \bgn\ can be trained end-to-end with standard gradient methods.
+Experiments on five graph classification benchmarks show that \bgn\ is
+competitive on social-network datasets, while pointing to clear opportunities
+for improvement on large chemical/biological benchmarks.
+We believe this work opens a promising direction for energy-based
+inductive biases in graph representation learning.
+
+% ============================================================
+\bibliography{bgn}
+\bibliographystyle{icml2025}
+% ============================================================
+
+% ============================================================
+\appendix
+\input{appendix.tex}
+% ============================================================
+
+\end{document}

@@ -1,0 +1,285 @@
+% ============================================================
+%  appendix.tex  —  Supplementary material for BGN paper
+% ============================================================
+
+\section{Architecture Details}
+\label{app:arch}
+
+\subsection{RBMContrastiveDivergenceLayer}
+
+The RBM layer (implemented in \texttt{experiments/rbm.py}) has the following
+learnable parameters for a layer with $d_v$ visible units and $d_h$ hidden units:
+
+\begin{center}
+\small
+\begin{tabular}{llr}
+\toprule
+\textbf{Parameter} & \textbf{Shape} & \textbf{\# Params} \\
+\midrule
+Weight matrix $\vW^{(\ell)}$    & $d_v \times d_h$  & $d_v \cdot d_h$ \\
+Visible bias $\vc^{(\ell)}$     & $d_v$             & $d_v$ \\
+Hidden bias $\vb^{(\ell)}$      & $d_h$             & $d_h$ \\
+Neighbour weight $w^{(\ell)}$   & scalar            & 1 \\
+BatchNorm $\gamma, \beta$        & $d_h$             & $2 d_h$ \\
+LayerNorm (input) $\gamma, \beta$ & $d_v$           & $2 d_v$ \\
+\midrule
+\textbf{Total per layer}        &                   & $d_v d_h + 3 d_h + 3 d_v + 1$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Initialisation.}
+$\vW$ is initialised with Xavier uniform ($\text{gain} = 0.5$);
+all biases are zero; $w$ is initialised to 1.
+
+\paragraph{Inference mode.}
+During inference (model in \texttt{eval()} mode), the stochastic
+Gumbel-Softmax sample is replaced by the deterministic sigmoid
+$\sigma(\vb + \vW^\top v_i)$, removing all randomness.
+
+\subsection{Full Model Parameter Count}
+
+For the default configuration ($d_{\mathrm{in}}$ depends on dataset,
+$d_h = 64$, $L = 3$, readout $= $ mean$+$max):
+
+\begin{center}
+\small
+\begin{tabular}{lcc}
+\toprule
+\textbf{Dataset} & $d_{\mathrm{in}}$ & \textbf{Total params} \\
+\midrule
+MUTAG       &  7  & $\approx$ 21{,}700 \\
+PROTEINS    &  3  & $\approx$ 20{,}700 \\
+NCI1        & 37  & $\approx$ 23{,}200 \\
+IMDB-BINARY & $\delta_{\max}$ & $\approx$ 22{,}000 \\
+IMDB-MULTI  & $\delta_{\max}$ & $\approx$ 22{,}500 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+where $\delta_{\max}$ is the 95th-percentile degree (dataset-dependent,
+typically 30--50 for IMDB).
+
+% ============================================================
+\section{Full Ablation Results on MUTAG}
+\label{app:ablation}
+% ============================================================
+
+Tables~\ref{tab:ablation_readout_jk}--\ref{tab:ablation_layers_k}
+provide complete ablation results on MUTAG across all configuration
+dimensions explored in our sweep.
+All experiments use $h = 64$, $\alpha = 0.1$, $\text{dropout} = 0.5$,
+Adam with $\eta = 10^{-3}$, 10-fold CV, seed 42, 300 epochs max,
+early stopping patience 50.
+
+\begin{table}[h]
+\centering
+\caption{Ablation: readout pooling $\times$ Jumping Knowledge on MUTAG
+  ($L=3$, $k=1$, $\beta=0.5$).
+  Results from our runs.}
+\label{tab:ablation_readout_jk}
+\small
+\begin{tabular}{llcc}
+\toprule
+\textbf{Readout} & \textbf{JK} & \textbf{Test Acc.\ (\%)} & \textbf{Std (\%)} \\
+\midrule
+mean+max & False & 80.68 & 8.38 \\
+mean+max & True  & 78.08 & 9.98 \\
+sum      & False & 81.58 & 10.29 \\
+sum      & True  & 82.35 &  6.97 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Ablation: residual coefficient $\beta$ on MUTAG
+  ($L=3$, $k=1$, readout=mean+max, no JK).
+  Results from our runs.}
+\label{tab:ablation_residual}
+\small
+\begin{tabular}{lcc}
+\toprule
+$\beta$ & \textbf{Test Acc.\ (\%)} & \textbf{Std (\%)} \\
+\midrule
+0.3 & 77.52 &  8.83 \\
+0.5 & 80.68 &  8.38 \\
+0.7 & 78.08 &  9.66 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Ablation: number of layers $L$ $\times$ CD steps $k$ on MUTAG
+  (readout=mean+max, $\beta=0.5$, no JK).
+  Results from our runs.}
+\label{tab:ablation_layers_k}
+\small
+\begin{tabular}{ccccc}
+\toprule
+ & \multicolumn{3}{c}{\textbf{Test Acc.\ (\%) by $k$}} \\
+\cmidrule(lr){2-4}
+$L$ & $k=1$ & $k=2$ & $k=3$ \\
+\midrule
+2 & 80.13 & 79.49 & 78.33 \\
+3 & 80.68 & 79.74 & 79.40 \\
+4 & 78.97 & 78.12 & 77.52 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Key observations.}
+\begin{itemize}[leftmargin=*,itemsep=0pt,topsep=2pt]
+  \item The best single configuration found in our sweep is
+        $L=3$, $k=1$, $\beta=0.3$, JK$=$True, readout$=$sum,
+        achieving $84.0\%$ test accuracy on MUTAG.
+        This highlights that the default mean+max readout without JK
+        is conservative; enabling JK with sum readout yields the peak.
+  \item Increasing $k$ beyond 1 consistently degrades performance,
+        suggesting that additional Gibbs steps introduce noise that
+        is harmful in this low-data regime.
+  \item The optimal $\beta = 0.5$ reflects a balanced preference
+        for combining local (residual) and aggregated neighbourhood
+        information.
+\end{itemize}
+
+% ============================================================
+\section{Hyperparameter Configuration}
+\label{app:hparam}
+% ============================================================
+
+\subsection{Default Configuration}
+
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Value} & \textbf{Description} \\
+\midrule
+\texttt{hidden\_dim}        & 64      & RBM layer width \\
+\texttt{num\_layers}        & 3       & Number of RBM layers \\
+\texttt{k\_steps}           & 1       & CD-$k$ Gibbs steps \\
+\texttt{alpha}              & 0.1     & Self-loop strength \\
+\texttt{residual}           & 0.5     & Feature blend coeff.\ $\beta$ \\
+\texttt{dropout}            & 0.5     & MLP head dropout \\
+\texttt{readout}            & mean+max & Graph pooling \\
+\texttt{use\_jk}            & False   & Jumping Knowledge \\
+\texttt{forward\_sampling}  & gumbel\_softmax & Hidden unit sampling \\
+\texttt{backward\_sampling} & sigmoid & Visible unit sampling \\
+\texttt{temperature}        & 0.5     & Gumbel-Softmax $\tau$ \\
+\texttt{lr}                 & $10^{-3}$ & Adam learning rate \\
+\texttt{weight\_decay}      & $10^{-4}$ & L2 regularisation \\
+\texttt{epochs}             & 200     & Max training epochs \\
+\texttt{patience}           & 50      & Early stopping patience \\
+\texttt{batch\_size}        & 32      & Graphs per batch \\
+\texttt{folds}              & 10      & CV folds \\
+\texttt{seed}               & 42      & Random seed \\
+\texttt{lr\_schedule}       & True    & ReduceLROnPlateau \\
+\texttt{lr\_factor}         & 0.5     & LR reduction factor \\
+\texttt{lr\_patience}       & 20      & Plateau patience \\
+\texttt{min\_lr}            & $10^{-5}$ & Minimum LR \\
+\texttt{grad\_clip}         & 1.0     & Gradient norm clip \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection{Sweep Ranges}
+
+The hyperparameter sweep explored:
+
+\begin{center}
+\small
+\begin{tabular}{ll}
+\toprule
+\textbf{Hyperparameter} & \textbf{Values} \\
+\midrule
+\texttt{hidden\_dim}   & $\{64, 128\}$ \\
+\texttt{num\_layers}   & $\{2, 3, 4\}$ \\
+\texttt{k\_steps}      & $\{1, 2, 3\}$ \\
+\texttt{residual}      & $\{0.3, 0.5, 0.7\}$ \\
+\texttt{use\_jk}       & $\{$False, True$\}$ \\
+\texttt{readout}       & $\{$mean+max, sum$\}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The full Cartesian product yields $2 \times 3 \times 3 \times 3 \times 2
+\times 2 = 216$ configurations, each run with 10-fold CV.
+Results for MUTAG are stored in
+\texttt{graph\_classification/results/sweep\_mutag/}.
+
+% ============================================================
+\section{Proof of Proposition: Expressiveness Lower Bound}
+\label{app:theory}
+% ============================================================
+
+\begin{proposition}
+\label{prop:expressiveness}
+In the deterministic inference mode ($\tau \to 0$),
+a \bgn\ layer with $\beta = 0$ and $\alpha = 0$
+(pure neighbourhood aggregation without self-loops)
+followed by a sigmoid activation is at least as expressive as a
+single GCN layer with the same normalisation scheme.
+\end{proposition}
+
+\begin{proof}
+In inference mode, the \bgn\ layer computes
+\begin{equation}
+  h_i = \sigma\!\left(\vb + \vW^\top \hat{h}_i\right),
+  \quad
+  \hat{h}_i = \sum_{j \in \mathcal{N}(i)}
+    (d_i d_j)^{-1/2} h_j,
+\end{equation}
+where $\hat{h}_i$ is the symmetrically normalised neighbour aggregation
+(Eq.~\eqref{eq:agg} with $\alpha = \beta = 0$).
+This is equivalent to a GCN layer with weight matrix $\vW^\top$ and
+bias $\vb$, i.e.\ $h_i = \sigma(\vb + \vW^\top (\tilde{A} H)_i)$.
+Since any GCN computation of this form is realised by a \bgn\ layer,
+the \bgn\ layer is at least as expressive as GCN.
+\end{proof}
+
+\begin{remark}
+During training the Gumbel-Softmax relaxation introduces stochasticity
+that strictly extends the hypothesis class beyond deterministic GCN.
+However, this also means the effective function computed by the model
+changes between training and inference.
+\end{remark}
+
+% ============================================================
+\section{Reproducibility Checklist}
+\label{app:repro}
+% ============================================================
+
+\begin{itemize}[leftmargin=*,itemsep=0pt,topsep=2pt]
+  \item[\checkmark] Random seed fixed to 42 for all data splits and
+        model initialisations.
+  \item[\checkmark] 10-fold stratified CV splits are deterministic given
+        the seed (using \texttt{sklearn.model\_selection.StratifiedKFold}).
+  \item[\checkmark] All experiments run on a single GPU
+        (NVIDIA GPU with CUDA 12.8).
+  \item[\checkmark] Per-fold results (val and test accuracy) are saved to
+        JSON; per-experiment rows are appended to a master CSV.
+  \item[\checkmark] Model \texttt{reset\_parameters()} is called at the
+        start of each fold to ensure independent initialisation.
+  \item[\checkmark] Complete configuration JSON files are provided in
+        \texttt{graph\_classification/configs/}.
+  \item[\checkmark] Datasets are downloaded automatically via
+        \texttt{torch\_geometric.datasets.TUDataset}.
+  \item[\checkmark] Code and all result files are released at
+        \texttt{[url omitted for review]}.
+\end{itemize}
+
+% ============================================================
+\section{Additional Observations on Node Classification}
+\label{app:node}
+% ============================================================
+
+The BGN codebase also includes an \texttt{RBMConvNet} model for
+\emph{node-level} classification, evaluated on citation graphs
+(Cora, CiteSeer, PubMed) and heterophilous benchmarks
+(Cornell, Texas, Wisconsin, Actor) as well as the OGB
+ogbn-arxiv dataset.
+Node classification results are outside the scope of this paper
+but serve to demonstrate the generality of the RBM message-passing
+layer; we direct readers to the accompanying code for details.

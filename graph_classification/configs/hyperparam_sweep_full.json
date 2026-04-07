@@ -1,0 +1,33 @@
+{
+  "_comment": "Full hyperparameter sweep — all list-valued fields are expanded into a Cartesian product via expand_grid(). Run with: python main.py --config configs/hyperparam_sweep_full.json",
+  "_total_combos": "2 x 3 x 3 x 3 x 2 x 2 x 2 = 144 combinations per dataset",
+
+  "dataset": ["MUTAG"],
+
+  "model": "RBMGraphNet",
+
+  "hidden_dim":  [64, 128],
+  "num_layers":  [2, 3, 4],
+  "k_steps":     [1, 2, 3],
+  "residual":    [0.3, 0.5, 0.7],
+  "alpha":       [0.1, 0.5],
+  "use_jk":      [false, true],
+  "readout":     ["mean+max", "sum"],
+
+  "dropout":            0.5,
+  "forward_sampling":   "gumbel_softmax",
+  "backward_sampling":  "sigmoid",
+
+  "folds":        10,
+  "epochs":       300,
+  "batch_size":   32,
+  "lr":           0.001,
+  "weight_decay": 0.0001,
+  "patience":     50,
+  "lr_schedule":  true,
+  "seed":         42,
+
+  "log_dir":     "runs_graph/hyperparam_sweep",
+  "results_dir": "results/hyperparam_sweep",
+  "verbose":     false
+}
